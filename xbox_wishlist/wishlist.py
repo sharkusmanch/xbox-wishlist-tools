@@ -100,13 +100,21 @@ def parse_wishlist(payload: dict) -> list[WishlistItem]:
     Reads the list marked ``isDefault``, else the first. A product listed more than once keeps
     its earliest entry (an entry with a known ``addedDate`` beats one without; a tie goes to the
     entry that comes first). Items are ordered by ``added`` and then ``product_id``; those with
-    no usable date come last. A product with no summary gets ``{}``.
+    no usable date come last. A product with no summary of its own gets ``{}``.
 
     Raises ``WishlistFormatError`` if the response lacks the expected keys, or any product entry
     has no ``productId``. An entry is never skipped: that would quietly shorten the calendar.
+    It also raises if the list has products but the response has no usable ``productSummaries``
+    (the key is missing or empty, or holds no entry with a ``productId``): the summaries are what
+    the cross-check that spots a change in the catalog's format compares against, and without
+    them it would be switched off without a word. A list with no products needs none.
     """
     products = _chosen_list(payload)["products"]
     summaries = _summaries_by_product(payload)
+    if products and not summaries:
+        raise WishlistFormatError(
+            "the wishlist response lists products but has no usable 'productSummaries'"
+        )
     kept: dict[str, WishlistItem] = {}
     for entry in products:
         item = _item_of(entry, summaries)

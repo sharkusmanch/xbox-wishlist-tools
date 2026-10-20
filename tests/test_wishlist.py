@@ -217,6 +217,19 @@ def test_fetch_wishlist_lets_failures_through():
 
 # --- parse_wishlist -----------------------------------------------------------
 
+ONE_SUMMARY = [summary("9TEST0000001", "Example Quest")]
+
+
+def with_summaries(products):
+    """A response for ``products`` with a bare summary for each, as a real one has.
+
+    ``parse_wishlist`` refuses a response that lists products but carries no summaries, so a test
+    that is not about summaries builds its payload with this rather than a bare wishlist_payload.
+    """
+    ids = dict.fromkeys(product_id for product_id, _sku_id, _added in products)
+    summaries = [summary(product_id, f"Example {product_id}") for product_id in ids]
+    return wishlist_payload(products, summaries)
+
 
 def test_parse_wishlist_dedupes_keeps_earliest():
     quest = summary("9TEST0000001", "Example Quest", release_date="2027-02-18T16:00:00Z")
@@ -244,15 +257,15 @@ def test_parse_wishlist_dedupe_is_not_order_dependent():
     early = ("9TEST0000001", "0010", "2026-10-19T08:00:00Z")
     late = ("9TEST0000001", "0011", "2026-10-20T08:00:00Z")
 
-    [from_forward] = parse_wishlist(wishlist_payload([early, late]))
-    [from_backward] = parse_wishlist(wishlist_payload([late, early]))
+    [from_forward] = parse_wishlist(with_summaries([early, late]))
+    [from_backward] = parse_wishlist(with_summaries([late, early]))
 
     assert from_forward == from_backward
     assert from_forward.sku_id == "0010"
 
 
 def test_parse_wishlist_dedupe_prefers_a_known_date_and_then_the_first_entry():
-    payload = wishlist_payload(
+    payload = with_summaries(
         [
             ("9TEST0000001", "0010", "not a date"),
             ("9TEST0000001", "0011", "2026-10-19T08:00:00Z"),
@@ -272,7 +285,7 @@ def test_parse_wishlist_dedupe_prefers_a_known_date_and_then_the_first_entry():
 
 
 def test_parse_wishlist_orders_by_added_then_product_id():
-    payload = wishlist_payload(
+    payload = with_summaries(
         [
             ("9TEST0000004", "0010", "no date recorded"),
             ("9TEST0000003", "0010", "2026-10-20T00:00:00Z"),
@@ -295,27 +308,35 @@ def test_parse_wishlist_orders_by_added_then_product_id():
 
 
 def test_parse_wishlist_gives_each_item_its_own_empty_summary():
-    first, second = parse_wishlist(
+    # The list carries a summary for one product; the two without one still parse, to {}.
+    quest = summary("9TEST0000003", "Example Quest")
+    first, second, third = parse_wishlist(
         wishlist_payload(
             [
                 ("9TEST0000001", "0010", "2026-10-19T08:00:00Z"),
                 ("9TEST0000002", "0010", "2026-10-20T08:00:00Z"),
-            ]
+                ("9TEST0000003", "0010", "2026-10-21T08:00:00Z"),
+            ],
+            [quest],
         )
     )
 
     assert first.summary == second.summary == {}
     assert first.summary is not second.summary  # no one dict for one item to change under another
+    assert third.summary == quest
 
 
 def test_parse_wishlist_returns_wishlist_items():
-    [item] = parse_wishlist(wishlist_payload([("9TEST0000001", "0010", "2026-10-19T08:00:00Z")]))
+    quest = summary("9TEST0000001", "Example Quest")
+    payload = wishlist_payload([("9TEST0000001", "0010", "2026-10-19T08:00:00Z")], [quest])
+
+    [item] = parse_wishlist(payload)
 
     assert item == WishlistItem(
         product_id="9TEST0000001",
         sku_id="0010",
         added=datetime(2026, 10, 19, 8, 0, tzinfo=UTC),
-        summary={},
+        summary=quest,
     )
 
 
@@ -341,17 +362,22 @@ def test_parse_wishlist_missing_keys():
         {"wishlists": ["nope"]},
         {"wishlists": [{"products": None}]},
         {"wishlists": [{"products": {"productId": "9TEST0000001"}}]},
-        {"wishlists": [{"products": ["9TEST0000001"]}]},
-        {"wishlists": [{"products": [{"skuId": "0010"}]}]},
-        {"wishlists": [{"products": [{"productId": ""}]}]},
-        {"wishlists": [{"products": [{"productId": 7}]}]},
+        {"wishlists": [{"products": ["9TEST0000001"]}], "productSummaries": ONE_SUMMARY},
+        {"wishlists": [{"products": [{"skuId": "0010"}]}], "productSummaries": ONE_SUMMARY},
+        {"wishlists": [{"products": [{"productId": ""}]}], "productSummaries": ONE_SUMMARY},
+        {"wishlists": [{"products": [{"productId": 7}]}], "productSummaries": ONE_SUMMARY},
         # One bad entry fails the whole read; skipping it would quietly shorten the calendar.
-        {"wishlists": [{"products": [{"productId": "9TEST0000001"}, {"skuId": "0010"}]}]},
+        {
+            "wishlists": [{"products": [{"productId": "9TEST0000001"}, {"skuId": "0010"}]}],
+            "productSummaries": ONE_SUMMARY,
+        },
     ],
 )
 def test_parse_wishlist_rejects_a_response_of_the_wrong_shape(payload):
-    with pytest.raises(WishlistFormatError):
+    with pytest.raises(WishlistFormatError) as excinfo:
         parse_wishlist(payload)
+    # Every payload that lists products carries a summary, so it fails for the shape it names.
+    assert "productSummaries" not in str(excinfo.value)
 
 
 def test_wishlist_format_error_is_an_exception_but_not_a_value_error():
@@ -388,32 +414,76 @@ def test_parse_wishlist_without_a_default_list_reads_the_first():
             wishlist_entry("FIRSTLIST", "9TEST0000001", is_default=False),
             wishlist_entry("SECONDLIST", "9TEST0000002", is_default=False),
         ],
+        "productSummaries": ONE_SUMMARY,
     }
 
     assert [item.product_id for item in parse_wishlist(payload)] == ["9TEST0000001"]
 
 
 def test_parse_wishlist_tolerates_missing_or_odd_summaries():
-    products = [("9TEST0000001", "0010", "2026-10-19T08:00:00Z")]
+    products = [
+        ("9TEST0000001", "0010", "2026-10-19T08:00:00Z"),
+        ("9TEST0000002", "0020", "2026-10-20T08:00:00Z"),
+    ]
     good = summary("9TEST0000001", "Example Quest")
-
-    no_key = {"wishlists": wishlist_payload(products)["wishlists"]}
-    assert parse_wishlist(no_key)[0].summary == {}
-
     odd = wishlist_payload(products, [None, "text", {"title": "no id"}, {"productId": 7}, good])
-    assert parse_wishlist(odd)[0].summary == good
 
-    not_a_list = wishlist_payload(products)
-    not_a_list["productSummaries"] = {"9TEST0000001": good}
-    assert parse_wishlist(not_a_list)[0].summary == {}
+    first, second = parse_wishlist(odd)
+
+    assert first.summary == good  # the junk entries around it are skipped
+    assert second.summary == {}  # a product with no summary of its own still parses
 
 
 def test_parse_wishlist_without_sku_or_date_keeps_the_product():
-    payload = {"wishlists": [{"products": [{"productId": "9TEST0000001"}]}]}
+    quest = summary("9TEST0000001", "Example Quest")
+    payload = {
+        "wishlists": [{"products": [{"productId": "9TEST0000001"}]}],
+        "productSummaries": [quest],
+    }
 
     [item] = parse_wishlist(payload)
 
-    assert item == WishlistItem(product_id="9TEST0000001", sku_id="", added=None, summary={})
+    assert item == WishlistItem(product_id="9TEST0000001", sku_id="", added=None, summary=quest)
+
+
+def test_parse_wishlist_missing_summaries_fails():
+    # Without summaries the cross-check that spots a change in the catalog's format cannot run,
+    # so a response that lists products but carries none is a failed read, not a quiet one.
+    products = [("9TEST0000001", "0010", "2026-10-19T08:00:00Z")]
+    no_key = {"wishlists": wishlist_payload(products)["wishlists"]}
+    empty_list = wishlist_payload(products, [])
+    assert "productSummaries" not in no_key
+    assert empty_list["productSummaries"] == []
+
+    with pytest.raises(WishlistFormatError, match="productSummaries"):
+        parse_wishlist(no_key)
+    with pytest.raises(WishlistFormatError, match="productSummaries"):
+        parse_wishlist(empty_list)
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        None,
+        "text",
+        {"9TEST0000001": {"title": "Example Quest"}},
+        [None, "text", {"title": "no id"}, {"productId": 7}],
+    ],
+    ids=["null", "text", "mapping", "no-entry-with-an-id"],
+)
+def test_parse_wishlist_unusable_summaries_fail_too(listed):
+    # A value that is not a list, or a list with no usable entry, gives no summaries either.
+    payload = wishlist_payload([("9TEST0000001", "0010", "2026-10-19T08:00:00Z")])
+    payload["productSummaries"] = listed
+
+    with pytest.raises(WishlistFormatError, match="productSummaries"):
+        parse_wishlist(payload)
+
+
+def test_parse_wishlist_with_no_products_needs_no_summaries():
+    assert parse_wishlist({"wishlists": [{"products": []}]}) == []
+    assert parse_wishlist(wishlist_payload([], [])) == []
+    assert parse_wishlist(wishlist_payload([], ONE_SUMMARY)) == []
 
 
 def test_fetch_then_parse_round_trip():

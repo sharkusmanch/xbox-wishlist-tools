@@ -32,7 +32,8 @@ def wishlist_payload(
     """A wishlist response holding one list.
 
     ``products`` are ``(productId, skuId, addedDate)`` tuples; ``summaries`` become
-    ``productSummaries``.
+    ``productSummaries``. ``parse_wishlist`` rejects a response that lists products but has no
+    summaries, so pass at least one whenever ``products`` is not empty.
     """
     return {
         "wishlists": [
