@@ -1,4 +1,5 @@
-"""Value types shared across the tool: instants read from Microsoft's services, and unlock times.
+"""Value types shared across the tool: instants read from Microsoft's services, unlock times, and
+the record of what is known about one wishlisted product.
 
 Microsoft marks a missing date with a far-future placeholder (``9998-12-30T00:00:00Z``) instead of
 leaving the field out, so ``parse_instant`` folds the placeholder into ``None``.
@@ -85,3 +86,61 @@ class Unlock:
         if self.date_only:
             return day
         return f"{day}T{self.instant.hour:02d}:{self.instant.minute:02d}Z"
+
+
+@dataclass(frozen=True)
+class EditionUnlock:
+    """One edition of a game, and the moment it unlocks."""
+
+    product_id: str
+    title: str
+    unlock: Unlock
+
+
+@dataclass(frozen=True)
+class PassWindow:
+    """A Game Pass tier a game is, or will be, part of, under the tier's name.
+
+    ``entry`` and ``exit`` are UTC instants, each ``None`` when the store gave no usable date.
+    """
+
+    name: str
+    entry: datetime | None
+    exit: datetime | None
+
+
+@dataclass(frozen=True)
+class GameRecord:
+    """Everything the outputs say about one wishlisted product.
+
+    ``product_kind`` is ``"game"`` or ``"addon"``. ``kind`` is how far the date can be trusted:
+
+    * ``"concrete"``: ``unlock`` is a moment still to come;
+    * ``"released"``: it has passed, or the product is on sale now with no date (``unlock`` is
+      then ``None``);
+    * ``"estimated"``: the store lists a day for a product that cannot be bought yet, which may
+      be a placeholder (``unlock`` holds it);
+    * ``"unannounced"``: none of that (``unlock`` is ``None``).
+
+    ``unlock`` is when the wishlisted edition can first be played. ``standard`` is when the game
+    unlocks for everyone, ``editions`` are the game's other editions that have an unlock (never
+    the wishlisted product), and ``early_access`` are those of them that unlock before
+    ``standard``. ``game_pass_at_launch`` says some Game Pass tier in ``passes`` takes the game
+    in by the standard launch. ``catalog_missing`` marks a product the catalog did not return,
+    which is described from the wishlist's own summary instead.
+    """
+
+    product_id: str
+    title: str
+    product_kind: str
+    added: datetime | None
+    kind: str
+    unlock: Unlock | None
+    standard: Unlock | None
+    early_access: tuple[EditionUnlock, ...]
+    editions: tuple[EditionUnlock, ...]
+    passes: tuple[PassWindow, ...]
+    game_pass_at_launch: bool
+    platforms: tuple[str, ...]
+    preorder: bool
+    catalog_missing: bool
