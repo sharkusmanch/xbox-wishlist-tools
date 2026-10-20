@@ -19,6 +19,7 @@ PREMIUM = "9TESTPREM001"
 STANDARD = "9TESTSTD0001"
 DELUXE = "9TESTDLX0001"
 COLLECTOR = "9TESTCOL0001"
+GOTY = "9TESTGOTY001"
 ADDON = "9TESTADDON01"
 GONE = "9TESTGONE001"
 
@@ -274,6 +275,45 @@ def test_edition_whose_base_is_missing_keeps_its_own_date():
     assert record.kind == "concrete"
     assert record.unlock.iso() == "2027-02-18T16:00Z"
     assert (record.standard, record.editions, record.early_access) == (None, (), ())
+
+
+def test_late_edition_capped_at_upcoming_standard():
+    # The base lists when each licence unlocks, and the Standard Edition bundle is dated a day and
+    # a half after the launch. That date is listing metadata: a bundle unlocks when its game does.
+    base = base_game(
+        STANDARD,
+        licence=[
+            (f"big:{PREMIUM}:0017", "2027-05-15T04:00:00Z"),
+            (f"big:{STANDARD}:0017", "2027-05-19T04:00:00Z"),
+        ],
+    )
+    late_bundle = edition(STANDARD, "Example Quest Standard Edition", "2027-05-20T17:00:00Z")
+
+    record = build_record(wishlisted(STANDARD), catalog(base, late_bundle), (), NOW)
+
+    assert record.kind == "concrete"
+    assert record.unlock.iso() == "2027-05-19T04:00Z"
+    assert record.standard == record.unlock
+
+
+@pytest.mark.parametrize(
+    "launch",
+    [
+        pytest.param("2026-05-19T04:00:00Z", id="launched-months-ago"),
+        pytest.param("2026-10-20T00:00:00Z", id="launching-this-instant"),
+    ],
+)
+def test_later_edition_of_released_game_keeps_own_date(launch):
+    # Once the game is out, an edition dated after it (a game-of-the-year bundle, say) is a
+    # product of its own, and the date still to come is its own.
+    base = base_game(GOTY, licence=[(f"big:{STANDARD}:0017", launch)])
+    later = edition(GOTY, "Example Quest Game of the Year Edition", "2027-03-01T17:00:00Z")
+
+    record = build_record(wishlisted(GOTY), catalog(base, later), (), NOW)
+
+    assert record.standard.instant <= NOW  # the launch is not still to come
+    assert record.kind == "concrete"
+    assert record.unlock.iso() == "2027-03-01T17:00Z"
 
 
 # --- build_record: dates and kinds --------------------------------------------

@@ -100,6 +100,10 @@ def build_record(
     product that can be bought gets no such stand-in: with no date of its own it is released if on
     sale now, and otherwise unannounced, or only estimated when its listing carries a day still to
     come (that day then stands in for ``unlock``).
+
+    An edition that the catalog dates after its game's standard launch unlocks with the game, as
+    long as that launch is still to come: ``unlock`` is capped at ``standard``. Once the game is
+    out, a later edition keeps its own date.
     """
     product = products.get(item.product_id)
     if product is None:
@@ -112,6 +116,11 @@ def build_record(
     unlock = own_unlock(product)
     if unlock is None and not purchasable:
         unlock = standard if standard is not None else _earliest_entry_after(passes, now)
+    # A bundle's own date can fall after the game's real launch. It is listing metadata, and the
+    # bundle unlocks when the game does, so a launch still to come caps it. Once the game is out, a
+    # later edition (a game-of-the-year bundle) is a product of its own and keeps its date.
+    if unlock is not None and standard is not None and now < standard.instant < unlock.instant:
+        unlock = standard
     listing = listing_date(product) if unlock is None else None
     kind = classify(unlock, on_sale=purchasable and not preorder, listing=listing, now=now)
     if kind == "estimated":
