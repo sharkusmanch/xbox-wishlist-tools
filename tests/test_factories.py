@@ -6,7 +6,17 @@ pinned here: what it answers, what it refuses, and what it records.
 
 import pytest
 
-from tests.factories import TEST_LIST_ID, FakeClient, summary, wishlist_payload
+from tests.factories import (
+    SENTINEL_DATE,
+    TEST_LIST_ID,
+    FakeClient,
+    availability,
+    dcat_product,
+    emerald_product,
+    sku,
+    summary,
+    wishlist_payload,
+)
 from xbox_wishlist.http import FetchError, NotFound
 from xbox_wishlist.wishlist import parse_wishlist, parse_wishlist_id
 
@@ -75,6 +85,131 @@ def test_summary_defaults_and_options():
     assert dated["releaseDate"] == "2027-01-15T05:00:00Z"
     assert dated["productKind"] == "Durable"
     assert dated["availableOn"] == ["XboxOne"]
+
+
+def test_availability_defaults_and_options():
+    assert availability() == {"Actions": ["Details", "Purchase"], "Properties": {}}
+
+    full = availability(
+        ("License", "Details"),
+        preorder_date="2027-02-18T16:00:00.0000000Z",
+        orig="2027-02-23T00:00:00.0000000Z",
+        licence=[
+            ("big:9TESTBASE001:0017", "2027-02-19T04:00:00.0000000Z"),
+            ("big:9TESTPREM001:0017", None),
+        ],
+    )
+    assert full == {
+        "Actions": ["License", "Details"],
+        "Properties": {
+            "PreOrderReleaseDate": "2027-02-18T16:00:00.0000000Z",
+            "OriginalReleaseDate": "2027-02-23T00:00:00.0000000Z",
+        },
+        "LicensingData": {
+            "SatisfyingEntitlementKeys": [
+                {
+                    "EntitlementKeys": ["big:9TESTBASE001:0017"],
+                    "PreOrderReleaseDate": "2027-02-19T04:00:00.0000000Z",
+                },
+                {"EntitlementKeys": ["big:9TESTPREM001:0017"]},  # a key with no date
+            ]
+        },
+    }
+
+
+def test_sku_defaults_and_options():
+    assert sku() == {
+        "Sku": {"SkuId": "0010", "Properties": {"IsPreOrder": False}},  # no BundledSkus key at all
+        "Availabilities": [],
+    }
+
+    bundle = sku(
+        "0017",
+        preorder=True,
+        bundled=[("9TESTBASE001", True), ("9TESTADDON01", False)],
+        availabilities=[availability()],
+    )
+    assert bundle == {
+        "Sku": {
+            "SkuId": "0017",
+            "Properties": {
+                "IsPreOrder": True,
+                "BundledSkus": [
+                    {"BigId": "9TESTBASE001", "IsPrimary": True},
+                    {"BigId": "9TESTADDON01", "IsPrimary": False},
+                ],
+            },
+        },
+        "Availabilities": [availability()],
+    }
+
+
+def test_dcat_product_defaults_and_options():
+    assert SENTINEL_DATE == "9998-12-30T00:00:00.0000000Z"
+    assert dcat_product("9TESTBASE001", "Example Quest") == {
+        "ProductId": "9TESTBASE001",
+        "ProductKind": "Game",
+        "LocalizedProperties": [{"ProductTitle": "Example Quest"}],
+        "MarketProperties": [{"OriginalReleaseDate": SENTINEL_DATE}],
+        "DisplaySkuAvailabilities": [],
+    }
+
+    full = dcat_product(
+        "9TESTPREM001",
+        "Example Quest Premium Edition",
+        kind="Durable",
+        orig="2027-02-18T16:00:00.0000000Z",
+        related=[("9TESTBASE001", "Parent"), ("9TESTSTD0001", "Bundle")],
+        skus=[sku()],
+    )
+    assert full == {
+        "ProductId": "9TESTPREM001",
+        "ProductKind": "Durable",
+        "LocalizedProperties": [{"ProductTitle": "Example Quest Premium Edition"}],
+        "MarketProperties": [
+            {
+                "OriginalReleaseDate": "2027-02-18T16:00:00.0000000Z",
+                "RelatedProducts": [
+                    {"RelatedProductId": "9TESTBASE001", "RelationshipType": "Parent"},
+                    {"RelatedProductId": "9TESTSTD0001", "RelationshipType": "Bundle"},
+                ],
+            }
+        ],
+        "DisplaySkuAvailabilities": [sku()],
+    }
+    # `orig=None` leaves the date out, as the store does for a product with none.
+    assert dcat_product("9TESTBASE001", "Example Quest", orig=None)["MarketProperties"] == [{}]
+
+
+def test_emerald_product():
+    product = emerald_product(
+        "9TESTBASE001",
+        {
+            "9TESTPASS001": ("2027-02-23T16:00:00Z", "2027-03-01T00:00:00Z"),
+            "9TESTPASS002": ("2027-02-23T16:00:00Z", None),  # no exit planned: the key is absent
+            "9TESTPASS003": (None, None),
+        },
+    )
+
+    assert product == {
+        "productSummaries": [
+            {
+                "productId": "9TESTBASE001",
+                "passMetadataByPassProductId": {
+                    "9TESTPASS001": {
+                        "entryDateUTC": "2027-02-23T16:00:00Z",
+                        "exitDateUTC": "2027-03-01T00:00:00Z",
+                    },
+                    "9TESTPASS002": {"entryDateUTC": "2027-02-23T16:00:00Z"},
+                    "9TESTPASS003": {},
+                },
+            }
+        ]
+    }
+    assert emerald_product("9TESTBASE001", {})["productSummaries"][0] == {
+        "productId": "9TESTBASE001",
+        "passMetadataByPassProductId": {},
+    }
 
 
 # --- FakeClient: wishlist route -------------------------------------------------

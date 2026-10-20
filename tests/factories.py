@@ -16,6 +16,9 @@ from xbox_wishlist.http import FetchError, NotFound
 
 TEST_LIST_ID = "0123456789ABCDEF" * 4 + "0"
 
+# What the Display Catalog writes where a product has no date.
+SENTINEL_DATE = "9998-12-30T00:00:00.0000000Z"
+
 _EMERALD_HOST = "emerald.xboxservices.com"
 _CATALOG_HOST = "displaycatalog.mp.microsoft.com"
 _WISHLIST_PATH = "/xboxcomfd/wishlist/"
@@ -74,6 +77,111 @@ def summary(
     if release_date is not None:
         entry["releaseDate"] = release_date
     return entry
+
+
+def availability(
+    actions: Iterable[str] = ("Details", "Purchase"),
+    *,
+    preorder_date: str | None = None,
+    orig: str | None = None,
+    licence: Iterable[tuple[str, str | None]] = (),
+) -> dict:
+    """One entry of a Display Catalog SKU's ``Availabilities``.
+
+    Only an availability with ``"Purchase"`` among its ``actions`` can be bought. ``preorder_date``
+    and ``orig`` become ``Properties.PreOrderReleaseDate`` and ``Properties.OriginalReleaseDate``,
+    and are left out when ``None``. ``licence`` holds ``(entitlement_key, date)`` pairs for
+    ``LicensingData.SatisfyingEntitlementKeys``; a ``None`` date leaves ``PreOrderReleaseDate``
+    off that key.
+    """
+    properties: dict[str, Any] = {}
+    if preorder_date is not None:
+        properties["PreOrderReleaseDate"] = preorder_date
+    if orig is not None:
+        properties["OriginalReleaseDate"] = orig
+    entry: dict[str, Any] = {"Actions": list(actions), "Properties": properties}
+    keys = []
+    for entitlement_key, date in licence:
+        satisfying: dict[str, Any] = {"EntitlementKeys": [entitlement_key]}
+        if date is not None:
+            satisfying["PreOrderReleaseDate"] = date
+        keys.append(satisfying)
+    if keys:
+        entry["LicensingData"] = {"SatisfyingEntitlementKeys": keys}
+    return entry
+
+
+def sku(
+    sku_id: str = "0010",
+    *,
+    preorder: bool = False,
+    bundled: Iterable[tuple[str, bool]] = (),
+    availabilities: Iterable[dict] = (),
+) -> dict:
+    """One entry of a Display Catalog product's ``DisplaySkuAvailabilities``: a SKU and its offers.
+
+    ``preorder`` is the SKU's ``IsPreOrder``. ``bundled`` holds ``(BigId, IsPrimary)`` pairs for
+    ``BundledSkus``, which the store leaves out for a SKU that bundles nothing, as this does.
+    """
+    properties: dict[str, Any] = {"IsPreOrder": preorder}
+    bundled_skus = [{"BigId": big_id, "IsPrimary": primary} for big_id, primary in bundled]
+    if bundled_skus:
+        properties["BundledSkus"] = bundled_skus
+    return {
+        "Sku": {"SkuId": sku_id, "Properties": properties},
+        "Availabilities": list(availabilities),
+    }
+
+
+def dcat_product(
+    pid: str,
+    title: str,
+    *,
+    kind: str = "Game",
+    orig: str | None = SENTINEL_DATE,
+    related: Iterable[tuple[str, str]] = (),
+    skus: Iterable[dict] = (),
+) -> dict:
+    """A Display Catalog product.
+
+    ``kind`` is the ``ProductKind``: ``"Game"``, ``"Durable"`` (an add-on) or ``"PASS"``. ``orig``
+    is ``MarketProperties[0].OriginalReleaseDate``, the placeholder unless given, and is left out
+    when ``None``. ``related`` holds ``(RelatedProductId, RelationshipType)`` pairs and ``skus``
+    the ``sku(...)`` entries.
+    """
+    market: dict[str, Any] = {}
+    if orig is not None:
+        market["OriginalReleaseDate"] = orig
+    related_products = [
+        {"RelatedProductId": related_id, "RelationshipType": relationship}
+        for related_id, relationship in related
+    ]
+    if related_products:
+        market["RelatedProducts"] = related_products
+    return {
+        "ProductId": pid,
+        "ProductKind": kind,
+        "LocalizedProperties": [{"ProductTitle": title}],
+        "MarketProperties": [market],
+        "DisplaySkuAvailabilities": list(skus),
+    }
+
+
+def emerald_product(pid: str, passes: dict[str, tuple[str | None, str | None]]) -> dict:
+    """A response from xbox.com's product endpoint, which Game Pass dates are read from.
+
+    ``passes`` maps each Game Pass product ID to ``(entryDateUTC, exitDateUTC)``. A ``None`` is
+    left out, as the store leaves out an exit date while none is planned.
+    """
+    metadata: dict[str, dict[str, str]] = {}
+    for pass_id, (entry, exit_) in passes.items():
+        dates: dict[str, str] = {}
+        if entry is not None:
+            dates["entryDateUTC"] = entry
+        if exit_ is not None:
+            dates["exitDateUTC"] = exit_
+        metadata[pass_id] = dates
+    return {"productSummaries": [{"productId": pid, "passMetadataByPassProductId": metadata}]}
 
 
 class FakeClient:
