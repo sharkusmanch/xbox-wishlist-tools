@@ -1,0 +1,142 @@
+"""Builders and test doubles shared by the test modules.
+
+Everything here is invented: product IDs such as ``9TEST0000001``, titles such as "Example Quest",
+and one made-up 65-character wishlist ID. This is a public repository, so tests never use a real
+wishlist ID, a real wishlist's contents or a real person's details.
+
+The builders produce the JSON shapes the services return, but only the fields the tool reads.
+"""
+
+import copy
+import urllib.parse
+from collections.abc import Iterable
+from typing import Any
+
+from xbox_wishlist.http import FetchError, NotFound
+
+TEST_LIST_ID = "0123456789ABCDEF" * 4 + "0"
+
+_EMERALD_HOST = "emerald.xboxservices.com"
+_CATALOG_HOST = "displaycatalog.mp.microsoft.com"
+_WISHLIST_PATH = "/xboxcomfd/wishlist/"
+_PASS_PRODUCT_PATH = "/xboxcomfd/products/"
+_CATALOG_PATH = "/v7.0/products"
+
+
+def wishlist_payload(
+    products: list[tuple[str, str, str]],
+    summaries: Iterable[dict] = (),
+    *,
+    list_id: str = TEST_LIST_ID,
+) -> dict:
+    """A wishlist response holding one list.
+
+    ``products`` are ``(productId, skuId, addedDate)`` tuples; ``summaries`` become
+    ``productSummaries``.
+    """
+    return {
+        "wishlists": [
+            {
+                "id": list_id,
+                "isDefault": True,
+                "name": "Example wishlist",
+                "settings": {"visibility": "Public"},
+                "products": [
+                    {"productId": product_id, "skuId": sku_id, "addedDate": added}
+                    for product_id, sku_id, added in products
+                ],
+            }
+        ],
+        "productSummaries": list(summaries),
+    }
+
+
+def summary(
+    pid: str,
+    title: str,
+    *,
+    release_date: str | None = None,
+    kind: str = "Game",
+    available_on: Iterable[str] = ("XboxSeriesX", "PC"),
+) -> dict:
+    """A ``productSummaries`` entry.
+
+    ``releaseDate`` is left out when ``release_date`` is ``None``, as the store does for a
+    product with no purchasable SKU.
+    """
+    entry: dict[str, Any] = {
+        "productId": pid,
+        "title": title,
+        "productKind": kind,
+        "availableOn": list(available_on),
+    }
+    if release_date is not None:
+        entry["releaseDate"] = release_date
+    return entry
+
+
+class FakeClient:
+    """Stands in for ``http.Client``: answers the three services from in-memory tables.
+
+    * Wishlist (``emerald.../xboxcomfd/wishlist/{id}``): ``wishlists[id]``. An unlisted ID is a
+      ``FetchError`` with status 401, as an unreadable list is.
+    * Display Catalog (``displaycatalog.../v7.0/products?bigIds=...``):
+      ``{"Products": [catalog[id] for each requested ID that is in catalog]}``. IDs the catalog
+      does not hold are dropped without a word, like the real service.
+    * Game Pass product (``emerald.../xboxcomfd/products/{id}``): ``emerald_products[id]``. An
+      unlisted ID is a ``NotFound``.
+
+    A table value that is an ``Exception`` is raised instead of returned. Answers are deep
+    copies, as a fresh HTTP response would be. A request to either emerald route made without
+    ``emerald=True`` fails with status 400, as the service does when ``MS-CV`` is missing, and a
+    URL that matches no route raises ``AssertionError``. Every call is appended to ``calls`` as
+    ``(url, emerald)`` before it is answered.
+
+    The tables are kept by reference, so a test may change them between calls.
+    """
+
+    def __init__(
+        self,
+        *,
+        wishlists: dict[str, dict | Exception] | None = None,
+        catalog: dict[str, dict] | None = None,
+        emerald_products: dict[str, dict | Exception] | None = None,
+    ) -> None:
+        self.wishlists = {} if wishlists is None else wishlists
+        self.catalog = {} if catalog is None else catalog
+        self.emerald_products = {} if emerald_products is None else emerald_products
+        self.calls: list[tuple[str, bool]] = []
+
+    def get_json(self, url: str, *, emerald: bool = False) -> Any:
+        self.calls.append((url, emerald))
+        parts = urllib.parse.urlsplit(url)
+        host, path = parts.hostname, parts.path
+        if parts.scheme == "https" and host == _EMERALD_HOST:
+            if path.startswith(_WISHLIST_PATH):
+                self._require_emerald_headers(url, emerald)
+                key = urllib.parse.unquote(path.removeprefix(_WISHLIST_PATH))
+                if key not in self.wishlists:
+                    raise FetchError(f"HTTP 401 from {host}", status=401, url=url)
+                return self._answer(self.wishlists[key])
+            if path.startswith(_PASS_PRODUCT_PATH):
+                self._require_emerald_headers(url, emerald)
+                key = urllib.parse.unquote(path.removeprefix(_PASS_PRODUCT_PATH))
+                if key not in self.emerald_products:
+                    raise NotFound(f"HTTP 404 from {host}", url=url)
+                return self._answer(self.emerald_products[key])
+        if parts.scheme == "https" and host == _CATALOG_HOST and path == _CATALOG_PATH:
+            requested = urllib.parse.parse_qs(parts.query).get("bigIds", [])
+            ids = [part for value in requested for part in value.split(",") if part]
+            return self._answer({"Products": [self.catalog[i] for i in ids if i in self.catalog]})
+        raise AssertionError(f"FakeClient has no route for {url}")
+
+    @staticmethod
+    def _require_emerald_headers(url: str, emerald: bool) -> None:
+        if not emerald:
+            raise FetchError("HTTP 400 from emerald.xboxservices.com", status=400, url=url)
+
+    @staticmethod
+    def _answer(value: Any) -> Any:
+        if isinstance(value, Exception):
+            raise value
+        return copy.deepcopy(value)
