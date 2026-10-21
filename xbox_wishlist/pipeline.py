@@ -20,8 +20,9 @@ add-on has none of its own, and must not borrow its game's launch (see ``resolve
 
 A request that fails stops the run: ``FetchError`` propagates, and nothing partial is returned. A
 gap in the data (a product the catalog lacks, a game Game Pass does not know) removes detail from
-one record instead, and is logged as a warning. Messages name product IDs and nothing else: never
-the wishlist ID, nor a URL, which would carry it.
+one record instead, and is logged as a warning; a catalog that lacks every product on the list is
+no gap but a failure. Messages name product IDs and nothing else: never the wishlist ID, nor a
+URL, which would carry it.
 """
 
 import logging
@@ -57,6 +58,16 @@ class CrossCheckError(Exception):
     """
 
 
+class CatalogEmptyError(CrossCheckError):
+    """The catalog returned none of the products on the wishlist: it is failing, or its format
+    has changed. Taking every product for delisted would describe the whole list from the
+    wishlist alone, in a run that looked like a success.
+
+    A ``CrossCheckError``, since the two sources disagree about the whole list. The message gives
+    the number of products asked for, and no IDs.
+    """
+
+
 def collect(
     client: Client, wishlist_id: str, *, market: str, locale: str, now: datetime
 ) -> list[GameRecord]:
@@ -64,12 +75,15 @@ def collect(
 
     ``now`` is the time the records are judged at: an unlock after it is still to come.
 
-    Raises ``EmptyWishlistError`` for a list with no products. Raises ``CrossCheckError`` when the
-    wishlist's own summaries give a release date for a product that comes out of the catalog with
-    no unlock time, or as one that cannot be bought (an estimate), which is how a change in the
-    catalog's format shows. It must not pass as "no date announced" or "date TBC". The check is
-    made on the records the catalog alone gives, before Game Pass is asked, so a date from Game
-    Pass cannot hide the failure.
+    Raises ``EmptyWishlistError`` for a list with no products, and ``CatalogEmptyError`` (a
+    ``CrossCheckError``) when the catalog returns none of them, before anything more is asked: one
+    product the catalog lacks is a gap, all of them is a failure.
+
+    Raises ``CrossCheckError`` when the wishlist's own summaries give a release date for a product
+    that comes out of the catalog with no unlock time, or as one that cannot be bought (an
+    estimate), which is how a change in the catalog's format shows. It must not pass as "no date
+    announced" or "date TBC". The check is made on the records the catalog alone gives, before
+    Game Pass is asked, so a date from Game Pass cannot hide the failure.
 
     A failed request surfaces as the client's ``FetchError``, and a wishlist of the wrong shape as
     ``WishlistFormatError``. The one exception is a Game Pass 404, which only says the game is on
@@ -87,6 +101,11 @@ def collect(
         products.update(fetch_products(client, wanted, market, locale))
 
     fetch_missing(item.product_id for item in items)  # round 2
+    if not any(item.product_id in products for item in items):
+        raise CatalogEmptyError(
+            f"the catalog returned none of the products on the wishlist ({len(items)} asked for); "
+            "is it failing, or has its format changed?"
+        )
     games = {
         item.product_id: products[item.product_id]
         for item in items

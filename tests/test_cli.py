@@ -492,6 +492,24 @@ def test_empty_wishlist_exit1(tmp_path, capsys):
     assert err == "the wishlist has no products\n"
 
 
+def test_catalog_with_none_of_the_wishlist_exit1(tmp_path, capsys):
+    # The catalog answers, but with none of the products on the list: rather than describe every
+    # one from the wishlist alone, the run fails and the last good outputs stay.
+    client = make_client(
+        [
+            summary(PREMIUM, "Example Quest Premium Edition", release_date=PREMIUM_UNLOCKS),
+            summary(RACER, "Example Racer", release_date=RACER_SINCE),
+        ]
+    )
+
+    err = run_failing(client, tmp_path, capsys)
+
+    assert err == (
+        "the catalog returned none of the products on the wishlist (2 asked for); "
+        "is it failing, or has its format changed?\n"
+    )
+
+
 def test_cross_check_failure_exit1(tmp_path, capsys):
     # The wishlist says the store sells this game with a release date; the catalog shows no date and
     # nothing to buy, as if its format had changed.

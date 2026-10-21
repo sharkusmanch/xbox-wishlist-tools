@@ -18,7 +18,7 @@ from tests.factories import (
 )
 from xbox_wishlist.http import FetchError, NotFound
 from xbox_wishlist.model import EditionUnlock, PassWindow, Unlock
-from xbox_wishlist.pipeline import CrossCheckError, EmptyWishlistError, collect
+from xbox_wishlist.pipeline import CatalogEmptyError, CrossCheckError, EmptyWishlistError, collect
 
 NOW = datetime(2026, 10, 20, tzinfo=UTC)
 
@@ -249,6 +249,31 @@ def test_empty_wishlist_raises():
         run(client)
 
     assert len(client.calls) == 1  # the wishlist read, and nothing after it
+
+
+def test_catalog_that_returns_none_of_the_wishlist_fails():
+    # A 200 answer that holds none of the wishlisted products. Were each taken for delisted, every
+    # product would be described from the wishlist alone (a game dated only through its editions
+    # would lose its date, every Game Pass tag would go) in a run that succeeded. The catalog is
+    # failing or has changed shape: the run stops, and asks nothing more.
+    client = make_client(
+        [
+            summary(PREMIUM, "Example Quest Premium Edition", release_date=PREMIUM_UNLOCKS),
+            summary(BASE, "Example Quest"),
+        ],
+    )
+
+    with pytest.raises(CatalogEmptyError) as excinfo:
+        run(client)
+
+    assert isinstance(excinfo.value, CrossCheckError)  # so the program treats it as one
+    message = str(excinfo.value)
+    assert "none of the products on the wishlist (2 asked for)" in message
+    assert PREMIUM not in message
+    assert BASE not in message
+    assert TEST_LIST_ID not in message
+    assert catalog_batches(client) == [[BASE, PREMIUM]]
+    assert game_pass_lookups(client) == []
 
 
 def test_catalog_drop_degrades(caplog):
