@@ -27,6 +27,9 @@ from xbox_wishlist.catalog import (
 from xbox_wishlist.model import EditionUnlock, GameRecord, PassWindow, Unlock, parse_instant
 from xbox_wishlist.wishlist import WishlistItem
 
+# Early-access windows are 1-7 days in practice; an unlock further out is a later release.
+EARLY_ACCESS_WINDOW = timedelta(days=14)
+
 # A Game Pass tier that takes the game in within this long after the standard launch counts as
 # being there at launch.
 _GAME_PASS_GRACE = timedelta(days=1)
@@ -53,18 +56,19 @@ def resolve_base(product: dict, products: dict[str, dict]) -> str | None:
 def standard_launch(base: dict | None, editions: list[dict]) -> Unlock | None:
     """When the game unlocks for everyone, or ``None`` if the catalog dates nothing.
 
-    The base game's licence unlocks give it where there are any: the latest is the standard
-    launch and the earlier ones are early access. An edition bundle can be dated after the true
-    launch (a real "Standard Edition" was a day and a half late), so the licence comes first.
-    Without one, it is the latest unlock among the ``editions`` and the base, because an edition
-    unlocking early is the exception.
+    The unlocks to go by are the base game's licence unlocks where there are any (an edition
+    bundle can be dated after the true launch, a real "Standard Edition" by a day and a half, so
+    the licence comes first), and otherwise those of the ``editions`` and the base. Only the ones
+    within ``EARLY_ACCESS_WINDOW`` of the earliest count: early access runs just ahead of the
+    launch, while an edition dated much later (a complete edition of a game that is already out)
+    is a later release. Of those, the latest is the standard launch.
     """
     if base is not None:
         licences = licence_unlocks(base)
         if licences:
-            return _latest(licences)
+            return _launch_among(licences)
     products = ([base] if base is not None else []) + editions
-    return _latest(unlock for unlock in map(own_unlock, products) if unlock is not None)
+    return _launch_among(unlock for unlock in map(own_unlock, products) if unlock is not None)
 
 
 def classify(unlock: Unlock | None, *, on_sale: bool, listing: Unlock | None, now: datetime) -> str:
@@ -228,8 +232,14 @@ def _game_pass_at_launch(passes: tuple[PassWindow, ...], reference: Unlock | Non
     return any(window.entry is not None and window.entry <= cutoff for window in passes)
 
 
-def _latest(unlocks: Iterable[Unlock]) -> Unlock | None:
-    return max(unlocks, key=lambda unlock: unlock.instant, default=None)
+def _launch_among(unlocks: Iterable[Unlock]) -> Unlock | None:
+    """The latest unlock within ``EARLY_ACCESS_WINDOW`` of the earliest one; ``None`` if none."""
+    dated = list(unlocks)
+    if not dated:
+        return None
+    cutoff = min(unlock.instant for unlock in dated) + EARLY_ACCESS_WINDOW
+    in_window = [unlock for unlock in dated if unlock.instant <= cutoff]
+    return max(in_window, key=lambda unlock: unlock.instant)
 
 
 def _platforms(summary: dict) -> tuple[str, ...]:

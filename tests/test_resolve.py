@@ -20,6 +20,7 @@ STANDARD = "9TESTSTD0001"
 DELUXE = "9TESTDLX0001"
 COLLECTOR = "9TESTCOL0001"
 GOTY = "9TESTGOTY001"
+COMPLETE = "9TESTCMP0001"
 ADDON = "9TESTADDON01"
 GONE = "9TESTGONE001"
 
@@ -68,6 +69,16 @@ def edition(pid, title, when):
                 availabilities=[availability(preorder_date=when)],
             )
         ],
+    )
+
+
+def released_edition(pid, title, since):
+    """An edition bundle of the base game that has been on sale since ``since``."""
+    return dcat_product(
+        pid,
+        title,
+        related=[(BASE, "Parent")],
+        skus=[sku("0010", bundled=[(BASE, True)], availabilities=[availability(orig=since)])],
     )
 
 
@@ -153,6 +164,7 @@ def test_licence_unlocks_beat_late_bundle():
 
 
 def test_standard_launch_without_licence_unlocks_is_the_latest_unlock():
+    # All of these fall within two weeks of the earliest, so the latest of them is the launch.
     early = edition(PREMIUM, "Example Quest Premium Edition", "2027-02-18T16:00:00Z")
     late = edition(STANDARD, "Example Quest Standard Edition", "2027-02-23T16:00:00Z")
     undated = edition(DELUXE, "Example Quest Deluxe Edition", None)
@@ -167,6 +179,23 @@ def test_standard_launch_without_licence_unlocks_is_the_latest_unlock():
     assert standard_launch(None, [early, late]) == unlock(2027, 2, 23, 16)  # no base known
     assert standard_launch(base_game(), [undated]) is None
     assert standard_launch(None, []) is None
+
+
+@pytest.mark.parametrize(
+    ("later", "standard"),
+    [
+        pytest.param("2025-09-26T04:00:00Z", "2025-09-26T04:00Z", id="a-week-later-is-the-launch"),
+        pytest.param("2025-10-03T04:00:00Z", "2025-10-03T04:00Z", id="two-weeks-later-still-is"),
+        pytest.param("2025-10-04T04:00:00Z", "2025-09-19T04:00Z", id="over-two-weeks-is-not"),
+    ],
+)
+def test_standard_launch_window(later, standard):
+    # Early access runs days ahead of the launch (a week, here). An edition dated much later than
+    # the earliest unlock is a later release, not the launch.
+    early = edition(PREMIUM, "Example Quest Premium Edition", "2025-09-19T04:00:00Z")
+    other = edition(STANDARD, "Example Quest Standard Edition", later)
+
+    assert standard_launch(base_game(), [early, other]).iso() == standard
 
 
 # --- classify -----------------------------------------------------------------
@@ -316,6 +345,42 @@ def test_later_edition_of_released_game_keeps_own_date(launch):
     assert record.unlock.iso() == "2027-03-01T17:00Z"
 
 
+@pytest.mark.parametrize(
+    "licence",
+    [
+        pytest.param((), id="from-the-editions"),
+        pytest.param(
+            [
+                (f"big:{STANDARD}:0010", "2025-05-01T04:00:00Z"),
+                (f"big:{COMPLETE}:0017", "2027-03-01T17:00:00Z"),
+            ],
+            id="from-the-licence-unlocks",
+        ),
+    ],
+)
+def test_later_edition_of_released_game_is_not_standard(licence):
+    # The game came out in 2025 as the Standard Edition. A Complete Edition on pre-order for 2027
+    # is a later release: it must not turn the game into an event still to come, nor make the
+    # Standard Edition look like early access.
+    products = catalog(
+        base_game(STANDARD, COMPLETE, licence=licence),
+        released_edition(STANDARD, "Example Quest Standard Edition", "2025-05-01T04:00:00Z"),
+        edition(COMPLETE, "Example Quest Complete Edition", "2027-03-01T17:00:00Z"),
+    )
+
+    record = build_record(wishlisted(BASE), products, (), NOW)
+
+    assert record.kind == "released"
+    assert record.unlock.iso() == "2025-05-01T04:00Z"
+    assert record.standard == record.unlock
+    assert record.early_access == ()
+    assert [e.product_id for e in record.editions] == [STANDARD, COMPLETE]  # still listed
+
+    # The Standard Edition on the list comes out the same.
+    standard_edition = build_record(wishlisted(STANDARD), products, (), NOW)
+    assert (standard_edition.kind, standard_edition.standard) == ("released", record.standard)
+
+
 # --- build_record: dates and kinds --------------------------------------------
 
 
@@ -333,8 +398,10 @@ def test_sentinel_on_sale_is_released():
 
     assert record.kind == "released"
     assert record.unlock is None
+    assert record.standard is None  # the catalog gives no launch to go by
 
-    # It is on sale, so an edition's date is no stand-in for a date it lacks.
+    # It is on sale, so an edition's date is no stand-in for a date it lacks. That date is still
+    # the only launch the catalog gives, so it is the standard launch.
     products = catalog(
         on_sale_without_a_date(STANDARD),
         edition(STANDARD, "Example Quest Standard Edition", "2027-02-23T16:00:00Z"),
@@ -343,6 +410,7 @@ def test_sentinel_on_sale_is_released():
 
     assert record.kind == "released"
     assert record.unlock is None
+    assert record.standard.iso() == "2027-02-23T16:00Z"
 
 
 def test_preorder_without_a_date_is_not_released():
