@@ -31,7 +31,8 @@ from xbox_wishlist.wishlist import WishlistItem
 EARLY_ACCESS_WINDOW = timedelta(days=14)
 
 # A listing date is often a bare date (00:00Z) while the real unlock falls later that day, or after
-# midnight UTC for an evening launch in the US.
+# midnight UTC for an evening launch in the US. It is also how far an edition's own date can run
+# behind its game's launch and still be the launch (see ``build_record``).
 LISTING_DATE_TOLERANCE = timedelta(days=2)
 
 # A Game Pass tier that takes the game in within this long after the standard launch counts as
@@ -116,9 +117,10 @@ def build_record(
     sale now, and otherwise unannounced, or only estimated when its listing carries a day still to
     come (that day then stands in for ``unlock``).
 
-    An edition that the catalog dates after its game's standard launch unlocks with the game, as
-    long as that launch is still to come: ``unlock`` is capped at ``standard``. Once the game is
-    out, a later edition keeps its own date.
+    An edition that the catalog dates a little after its game's standard launch, by no more than
+    ``LISTING_DATE_TOLERANCE``, unlocks with the game: ``unlock`` is capped at ``standard``, before
+    the launch and after it alike. An edition dated later than that is a release of its own (a
+    complete edition, say) and keeps its date.
     """
     product = products.get(item.product_id)
     if product is None:
@@ -131,10 +133,16 @@ def build_record(
     unlock = own_unlock(product)
     if unlock is None and not purchasable:
         unlock = standard if standard is not None else _earliest_entry_after(passes, now)
-    # A bundle's own date can fall after the game's real launch. It is listing metadata, and the
-    # bundle unlocks when the game does, so a launch still to come caps it. Once the game is out, a
-    # later edition (a game-of-the-year bundle) is a product of its own and keeps its date.
-    if unlock is not None and standard is not None and now < standard.instant < unlock.instant:
+    # A bundle's own date can fall a little after the game's real launch (a day and a half has been
+    # seen). It is listing metadata, and the bundle unlocks when the game does, so the launch caps
+    # it. Not only while the launch is still to come: the event would otherwise move to the late
+    # date at the launch, which reads as a changed date. A date further out than a listing runs
+    # late is a release of its own (a complete edition months on) and is kept.
+    if (
+        unlock is not None
+        and standard is not None
+        and standard.instant < unlock.instant <= standard.instant + LISTING_DATE_TOLERANCE
+    ):
         unlock = standard
     listing = listing_date(product) if unlock is None else None
     kind = classify(unlock, on_sale=purchasable and not preorder, listing=listing, now=now)

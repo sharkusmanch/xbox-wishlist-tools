@@ -399,23 +399,115 @@ def test_late_edition_capped_at_upcoming_standard():
 
 
 @pytest.mark.parametrize(
-    "launch",
+    "now",
     [
-        pytest.param("2026-05-19T04:00:00Z", id="launched-months-ago"),
-        pytest.param("2026-10-20T00:00:00Z", id="launching-this-instant"),
+        pytest.param(at(2027, 5, 19, 12), id="eight-hours-after-the-launch"),
+        pytest.param(at(2027, 5, 21), id="after-the-bundles-own-date"),
+        pytest.param(at(2027, 11, 1), id="months-later"),
     ],
 )
-def test_later_edition_of_released_game_keeps_own_date(launch):
-    # Once the game is out, an edition dated after it (a game-of-the-year bundle, say) is a
-    # product of its own, and the date still to come is its own.
-    base = base_game(GOTY, licence=[(f"big:{STANDARD}:0017", launch)])
-    later = edition(GOTY, "Example Quest Game of the Year Edition", "2027-03-01T17:00:00Z")
+def test_late_edition_stays_capped_once_the_launch_has_passed(now):
+    # The same game and bundle as above, judged after the launch. The bundle came out with the
+    # game, so the unlock stays at the launch: moving it to the bundle's own date at the launch
+    # would read as a changed date, and the game came out at the launch, not a day and a half on.
+    base = base_game(
+        STANDARD,
+        licence=[
+            (f"big:{PREMIUM}:0017", "2027-05-15T04:00:00Z"),
+            (f"big:{STANDARD}:0017", "2027-05-19T04:00:00Z"),
+        ],
+    )
+    late_bundle = edition(STANDARD, "Example Quest Standard Edition", "2027-05-20T17:00:00Z")
 
-    record = build_record(wishlisted(GOTY), catalog(base, later), (), NOW)
+    record = build_record(wishlisted(STANDARD), catalog(base, late_bundle), (), now)
+
+    assert record.kind == "released"
+    assert record.unlock == record.standard == unlock(2027, 5, 19, 4)
+
+
+@pytest.mark.parametrize(
+    ("bundle", "expected"),
+    [
+        pytest.param("2027-05-21T04:00:00Z", unlock(2027, 5, 19, 4), id="two-days-late-is-capped"),
+        pytest.param(
+            "2027-05-21T04:00:01Z", unlock(2027, 5, 21, 4, 0, 1), id="a-second-more-is-not"
+        ),
+    ],
+)
+def test_late_edition_cap_bounds(bundle, expected):
+    # A listing date runs up to two days behind the real unlock. An edition dated later than that
+    # after the launch is a release of its own, and keeps its date.
+    base = base_game(STANDARD, licence=[(f"big:{STANDARD}:0017", "2027-05-19T04:00:00Z")])
+    late = edition(STANDARD, "Example Quest Standard Edition", bundle)
+
+    record = build_record(wishlisted(STANDARD), catalog(base, late), (), NOW)
+
+    assert record.unlock == expected
+
+
+@pytest.mark.parametrize(
+    ("launch", "later", "own"),
+    [
+        pytest.param(
+            "2026-05-19T04:00:00Z",
+            "2027-03-01T17:00:00Z",
+            unlock(2027, 3, 1, 17),
+            id="launched-months-ago",
+        ),
+        pytest.param(
+            "2026-10-18T04:00:00Z",
+            "2026-10-20T04:00:01Z",
+            unlock(2026, 10, 20, 4, 0, 1),
+            id="a-second-past-the-listing-tolerance",
+        ),
+    ],
+)
+def test_later_edition_of_released_game_keeps_own_date(launch, later, own):
+    # An edition dated more than two days after the launch (a game-of-the-year bundle, say) is a
+    # product of its own, and the date still to come is its own. The game being out changes
+    # nothing: the bound is the same as before the launch.
+    base = base_game(GOTY, licence=[(f"big:{STANDARD}:0017", launch)])
+    later_edition = edition(GOTY, "Example Quest Game of the Year Edition", later)
+
+    record = build_record(wishlisted(GOTY), catalog(base, later_edition), (), NOW)
 
     assert record.standard.instant <= NOW  # the launch is not still to come
     assert record.kind == "concrete"
-    assert record.unlock.iso() == "2027-03-01T17:00Z"
+    assert record.unlock == own
+
+
+def test_edition_long_after_an_upcoming_launch_keeps_own_date():
+    # A Complete Edition on pre-order for months after a launch that is still to come is a release
+    # of its own: it is not pulled onto the launch.
+    products = catalog(
+        base_game(STANDARD, COMPLETE),
+        edition(STANDARD, "Example Quest Standard Edition", "2027-02-23T16:00:00Z"),
+        edition(COMPLETE, "Example Quest Complete Edition", "2027-09-01T17:00:00Z"),
+    )
+
+    record = build_record(wishlisted(COMPLETE), products, (), NOW)
+
+    assert record.standard.iso() == "2027-02-23T16:00Z"  # still to come
+    assert record.kind == "concrete"
+    assert record.unlock.iso() == "2027-09-01T17:00Z"
+
+
+def test_standard_edition_keeps_own_date_when_the_base_is_listed_on_the_early_access_day():
+    # The base's listing is dated on the early-access day, so it anchors the standard launch at
+    # the early-access unlock. The wishlisted Standard Edition unlocks five days after that, far
+    # more than a listing date runs late, so it keeps its own date: it does not move five days
+    # early.
+    products = catalog(
+        base_game(PREMIUM, STANDARD, listed="2027-02-18T00:00:00Z"),
+        edition(PREMIUM, "Example Quest Premium Edition", "2027-02-18T16:00:00Z"),
+        edition(STANDARD, "Example Quest Standard Edition", "2027-02-23T16:00:00Z"),
+    )
+
+    record = build_record(wishlisted(STANDARD), products, (), NOW)
+
+    assert record.standard.iso() == "2027-02-18T16:00Z"  # the shape: anchored on early access
+    assert record.kind == "concrete"
+    assert record.unlock.iso() == "2027-02-23T16:00Z"
 
 
 RELEASE_KEYS = [

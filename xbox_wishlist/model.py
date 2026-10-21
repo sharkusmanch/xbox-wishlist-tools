@@ -122,13 +122,16 @@ class GameRecord:
       be a placeholder (``unlock`` holds it);
     * ``"unannounced"``: none of that (``unlock`` is ``None``).
 
-    ``unlock`` is when the wishlisted edition can first be played; while the game's ``standard``
-    launch is still to come it is never later than that, since a bundle unlocks with its game.
-    ``standard`` is when the game unlocks for everyone, ``editions`` are the game's other editions
-    that have an unlock (never the wishlisted product), and ``early_access`` are those of them
-    that unlock before ``standard``. ``game_pass_at_launch`` says some Game Pass tier in ``passes``
-    takes the game in by the standard launch. ``catalog_missing`` marks a product the catalog did
-    not return, which is described from the wishlist's own summary instead.
+    ``unlock`` is when the wishlisted edition can first be played. An edition the catalog dates
+    only a little after the game's ``standard`` launch (two days at most) unlocks with its game, so
+    its ``unlock`` is ``standard``, before the launch and after it; one dated later than that is a
+    release of its own and keeps its date. ``standard`` is when the game unlocks for everyone,
+    ``editions`` are the game's other editions that have an unlock (never the wishlisted product),
+    and ``early_access`` are those of them that unlock before ``standard``.
+    ``game_pass_at_launch`` says some Game Pass tier in ``passes`` takes the game in no later than
+    a day after its launch: ``standard``, or ``unlock`` when there is no standard launch.
+    ``catalog_missing`` marks a product the catalog did not return, which is described from the
+    wishlist's own summary instead.
     """
 
     product_id: str
