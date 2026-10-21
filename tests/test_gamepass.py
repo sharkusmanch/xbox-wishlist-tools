@@ -1,5 +1,6 @@
 """Tests for Game Pass windows read from xbox.com's product endpoint."""
 
+import logging
 from datetime import UTC, datetime
 
 import pytest
@@ -46,6 +47,23 @@ def test_pass_entries_not_found_is_empty():
 
     assert fetch_pass_entries(FakeClient(), "9TESTBASE001", "en-US") == []
     assert fetch_pass_entries(client, "9TESTBASE002", "en-US") == []
+
+
+def test_pass_entries_not_found_is_logged(caplog):
+    # A gap in the data is only a gap, but not a silent one. The warning names the product, and
+    # carries neither the URL nor anything else the request held.
+    known = emerald_product("9TESTBASE001", {"9TESTPASS001": ("2027-02-23T16:00:00Z", None)})
+    client = FakeClient(emerald_products={"9TESTBASE001": known})
+
+    with caplog.at_level(logging.WARNING):
+        fetch_pass_entries(client, "9TESTBASE001", "en-US")
+        assert caplog.records == []  # a product that is found has nothing to warn about
+        fetch_pass_entries(client, "9TESTBASE002", "en-US")
+
+    [record] = caplog.records
+    assert (record.name, record.levelno) == ("xbox_wishlist.gamepass", logging.WARNING)
+    assert "9TESTBASE002" in record.getMessage()
+    assert "http" not in record.getMessage().lower()
 
 
 def test_pass_entries_other_failures_propagate():

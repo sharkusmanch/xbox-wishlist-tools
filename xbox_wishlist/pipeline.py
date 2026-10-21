@@ -1,0 +1,199 @@
+"""Fetching a wishlist and everything needed to describe it, in a few bounded rounds.
+
+Each round asks only for what the rounds before it showed to be needed and has not been fetched
+yet, so the number of requests does not grow with the size of the list.
+
+1. the wishlist;
+2. the catalog's products for the wishlisted IDs;
+3. the products the wishlisted editions may belong to (their base candidates);
+4. the editions each base game lists;
+5. Game Pass, for each game that is not out yet: one request per distinct game;
+6. the catalog's products for the Game Pass tiers found, which give the tiers their names;
+7. a cross-check of the records against the wishlist's own summaries.
+
+Only games are followed to their base and editions, and only games are given Game Pass windows: an
+add-on has none of its own, and must not borrow its game's launch (see ``resolve.build_record``).
+
+A request that fails stops the run: ``FetchError`` propagates, and nothing partial is returned. A
+gap in the data (a product the catalog lacks, a game Game Pass does not know) removes detail from
+one record instead, and is logged as a warning. Messages name product IDs and nothing else: never
+the wishlist ID, nor a URL, which would carry it.
+"""
+
+import logging
+from collections.abc import Iterable
+from datetime import datetime
+
+from xbox_wishlist.catalog import (
+    base_candidates,
+    bundle_ids,
+    fetch_products,
+    is_bundle,
+    is_game,
+    title,
+)
+from xbox_wishlist.gamepass import PassEntry, fetch_pass_entries
+from xbox_wishlist.http import Client
+from xbox_wishlist.model import GameRecord, PassWindow, parse_instant
+from xbox_wishlist.resolve import build_record, resolve_base
+from xbox_wishlist.wishlist import WishlistItem, fetch_wishlist, parse_wishlist
+
+logger = logging.getLogger(__name__)
+
+
+class EmptyWishlistError(Exception):
+    """The wishlist holds no products: a cleared list, or a response that has lost them."""
+
+
+class CrossCheckError(Exception):
+    """The wishlist and the catalog disagree about whether products have a release date.
+
+    The message names the products by ID.
+    """
+
+
+def collect(
+    client: Client, wishlist_id: str, *, market: str, locale: str, now: datetime
+) -> list[GameRecord]:
+    """The record of each product on the wishlist: one per product, in wishlist order.
+
+    ``now`` is the time the records are judged at: an unlock after it is still to come.
+
+    Raises ``EmptyWishlistError`` for a list with no products. Raises ``CrossCheckError`` when the
+    wishlist's own summaries give a release date for a product that comes out of the catalog with
+    no unlock time, which is how a change in the catalog's format shows. It must not pass as "no
+    date announced". A date that Game Pass supplies counts as an unlock time.
+
+    A failed request surfaces as the client's ``FetchError``, and a wishlist of the wrong shape as
+    ``WishlistFormatError``. The one exception is a Game Pass 404, which only says the game is on
+    no tier.
+    """
+    items = parse_wishlist(fetch_wishlist(client, wishlist_id, locale))  # round 1
+    if not items:
+        raise EmptyWishlistError("the wishlist has no products")
+
+    products: dict[str, dict] = {}
+
+    def fetch_missing(ids: Iterable[str]) -> None:
+        """Ask the catalog for those of ``ids`` that are not in ``products`` yet."""
+        wanted = {pid for pid in ids if pid not in products}
+        products.update(fetch_products(client, wanted, market, locale))
+
+    fetch_missing(item.product_id for item in items)  # round 2
+    games = {
+        item.product_id: products[item.product_id]
+        for item in items
+        if item.product_id in products and is_game(products[item.product_id])
+    }
+    fetch_missing(  # round 3
+        pid for game in games.values() if is_bundle(game) for pid in base_candidates(game)
+    )
+    bases = {pid: resolve_base(game, products) for pid, game in games.items()}
+    fetch_missing(  # round 4
+        pid for base in bases.values() if base for pid in bundle_ids(products[base])
+    )
+    _log_gaps(items, products, bases)
+
+    records = [build_record(item, products, (), now) for item in items]
+    targets = _game_pass_targets(items, records, bases)
+    entries = {  # round 5
+        target: fetch_pass_entries(client, target, locale)
+        for target in sorted(set(targets.values()))
+    }
+    fetch_missing(entry.pass_id for found in entries.values() for entry in found)  # round 6
+    names = _pass_names(entries, products)
+    passes = {
+        pid: _windows(entries[target], names) for pid, target in targets.items() if entries[target]
+    }
+    records = [
+        build_record(item, products, passes[item.product_id], now)
+        if item.product_id in passes
+        else record
+        for item, record in zip(items, records, strict=True)
+    ]
+
+    _cross_check(items, records)
+    return records
+
+
+# --- helpers ------------------------------------------------------------------------
+
+
+def _log_gaps(
+    items: list[WishlistItem], products: dict[str, dict], bases: dict[str, str | None]
+) -> None:
+    """Warn of each product the catalog left out, or a base game that could not be found."""
+    for item in items:
+        if item.product_id not in products:
+            logger.warning(
+                "the catalog did not return wishlisted product %s; describing it from the "
+                "wishlist alone",
+                item.product_id,
+            )
+    for product_id, base_id in bases.items():
+        if base_id is None:
+            logger.warning("no base game found for %s; its other editions are left out", product_id)
+    for base_id in sorted({base_id for base_id in bases.values() if base_id}):
+        missing = [pid for pid in bundle_ids(products[base_id]) if pid not in products]
+        if missing:
+            logger.warning(
+                "the catalog did not return editions %s of %s; they are left out",
+                ", ".join(missing),
+                base_id,
+            )
+
+
+def _game_pass_targets(
+    items: list[WishlistItem], records: list[GameRecord], bases: dict[str, str | None]
+) -> dict[str, str]:
+    """For each wishlisted game still to come, the product to ask Game Pass about.
+
+    That is the game's base, or the product itself when no base was found. Add-ons are not in
+    ``bases``, and neither is a product the catalog did not return, which has nothing to ask for.
+    """
+    return {
+        item.product_id: bases[item.product_id] or item.product_id
+        for item, record in zip(items, records, strict=True)
+        if item.product_id in bases and record.kind != "released"
+    }
+
+
+def _pass_names(entries: dict[str, list[PassEntry]], products: dict[str, dict]) -> dict[str, str]:
+    """The catalog's title for each Game Pass tier found; the tier's ID where it gives none."""
+    names: dict[str, str] = {}
+    for pass_id in sorted({entry.pass_id for found in entries.values() for entry in found}):
+        name = title(products[pass_id]) if pass_id in products else ""
+        if not name:
+            logger.warning(
+                "the catalog has no title for Game Pass tier %s; naming it by its ID", pass_id
+            )
+        names[pass_id] = name or pass_id
+    return names
+
+
+def _windows(found: list[PassEntry], names: dict[str, str]) -> tuple[PassWindow, ...]:
+    """The Game Pass windows for ``found``, each under its tier's name."""
+    return tuple(PassWindow(names[entry.pass_id], entry.entry, entry.exit) for entry in found)
+
+
+def _cross_check(items: list[WishlistItem], records: list[GameRecord]) -> None:
+    """Fail if the wishlist dates a product that the catalog gave no unlock time for.
+
+    A summary carries a ``releaseDate`` only for a product the store sells or pre-sells, and the
+    catalog then shows it as one that can be bought. The two disagreeing means one of them has
+    changed shape. A date the publisher withdrew is gone from both, so it passes. A product the
+    catalog did not return is described from the summary, so there is nothing to compare.
+    """
+    undated = [
+        record.product_id
+        for item, record in zip(items, records, strict=True)
+        if not record.catalog_missing
+        and record.unlock is None
+        and parse_instant(item.summary.get("releaseDate")) is not None
+    ]
+    if undated:
+        raise CrossCheckError(
+            "the wishlist gives a release date but the catalog gives no unlock time for: "
+            + ", ".join(undated)
+            + " (has the catalog's format changed?)"
+        )

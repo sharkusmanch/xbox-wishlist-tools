@@ -6,6 +6,7 @@ It is the one public source for these dates: the Display Catalog does not carry 
 that has not launched.
 """
 
+import logging
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,6 +16,8 @@ from xbox_wishlist.http import Client, NotFound
 from xbox_wishlist.model import parse_instant
 
 GAMEPASS_URL = "https://emerald.xboxservices.com/xboxcomfd/products/{product_id}?locale={locale}"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,10 @@ def fetch_pass_entries(client: Client, product_id: str, locale: str) -> list[Pas
     try:
         payload = client.get_json(url, emerald=True)
     except NotFound:
+        # Name the product and nothing more: log messages carry product IDs, never a URL.
+        logger.warning(
+            "no Game Pass information for %s: the product endpoint does not know it", product_id
+        )
         return []
     entries = [
         PassEntry(
