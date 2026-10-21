@@ -206,11 +206,14 @@ def test_standard_launch_window(later, standard):
     [
         pytest.param("2030-12-30T00:00:00Z", id="a-placeholder-day-after-every-unlock"),
         pytest.param("2020-01-01T00:00:00Z", id="a-day-before-every-unlock"),
+        pytest.param("0001-01-01T00:00:00.0000000Z", id="dotnet-min-value"),
+        pytest.param("1753-01-01T00:00:00.0000000Z", id="the-earliest-sql-server-date"),
     ],
 )
 def test_anchor_window_empty_falls_back_to_earliest_rule(listed):
     # A listing date that none of the unlocks is near (a placeholder day, say) anchors nothing:
-    # the launch is the latest unlock within two weeks of the earliest, as without a date.
+    # the launch is the latest unlock within two weeks of the earliest, as without a date. A
+    # year-1 listing used to crash the run here: two weeks before it is out of datetime's range.
     early = edition(PREMIUM, "Example Quest Premium Edition", "2027-02-18T16:00:00Z")
     launch = edition(STANDARD, "Example Quest Standard Edition", "2027-02-23T16:00:00Z")
     later = edition(COMPLETE, "Example Quest Complete Edition", "2028-03-01T17:00:00Z")
@@ -674,24 +677,29 @@ def test_game_pass_entry_is_the_last_resort():
     passes = (
         PassWindow("Example PC Pass", at(2027, 3, 4, 21), None),
         PassWindow("Example Console Pass", at(2027, 3, 4, 16), None),
-        PassWindow("Example Old Pass", at(2026, 1, 1), None),
         PassWindow("Example Undated Pass", None, None),
     )
 
     record = build_record(wishlisted(BASE), catalog(product), passes, NOW)
 
     assert record.kind == "concrete"
-    assert record.unlock.iso() == "2027-03-04T16:00Z"  # the earliest entry still to come
+    assert record.unlock.iso() == "2027-03-04T16:00Z"  # the earliest entry
     assert record.game_pass_at_launch is True
 
-    # Entries that have passed give no launch to go on, and a dated edition beats an entry.
-    past = build_record(wishlisted(BASE), catalog(product), passes[2:], NOW)
-    assert (past.kind, past.unlock, past.game_pass_at_launch) == ("unannounced", None, False)
+    # Once the entry has passed, the game came out then: it is released at that moment instead
+    # of dropping off the calendar at its launch. An entry long past, on another tier, is the
+    # earlier one. And a dated edition beats any entry.
+    launched = build_record(wishlisted(BASE), catalog(product), passes, at(2027, 3, 5))
+    assert (launched.kind, launched.unlock) == ("released", unlock(2027, 3, 4, 16))
+    old = (*passes, PassWindow("Example Old Pass", at(2026, 1, 1), None))
+    past = build_record(wishlisted(BASE), catalog(product), old, NOW)
+    assert (past.kind, past.unlock) == ("released", unlock(2026, 1, 1))
+    assert past.game_pass_at_launch is True  # it came in at its launch
     dated = catalog(
         base_game(STANDARD),
         edition(STANDARD, "Example Quest Standard Edition", "2027-02-23T16:00:00Z"),
     )
-    assert build_record(wishlisted(BASE), dated, passes, NOW).unlock.iso() == "2027-02-23T16:00Z"
+    assert build_record(wishlisted(BASE), dated, old, NOW).unlock.iso() == "2027-02-23T16:00Z"
 
 
 @pytest.mark.parametrize(

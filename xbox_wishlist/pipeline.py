@@ -1,7 +1,9 @@
 """Fetching a wishlist and everything needed to describe it, in a few bounded rounds.
 
 Each round asks only for what the rounds before it showed to be needed and has not been fetched
-yet, so the number of requests does not grow with the size of the list.
+yet. The rounds are always these six, and each makes a bounded number of requests: the wishlist
+round one, each catalog round one per 100 products it needs, and the Game Pass round one per
+distinct game that is not out yet.
 
 1. the wishlist;
 2. the catalog's products for the wishlisted IDs;

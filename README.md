@@ -115,8 +115,10 @@ Every product gets one of four kinds, shown as `kind` in the JSON:
   platforms; and `Pre-order`. Times here are in `--timezone`.
 - **Identity.** Each event's UID is built from the product ID, so a date that moves updates the
   event in place instead of adding a second one.
-- **Which games.** Games that are out stay on the calendar, at the date they came out. Games with
-  no date have no event. Add-ons are left off unless you pass `--include-addons`.
+- **Which games.** Games that are out stay on the calendar, at the moment the wishlisted edition
+  came out, as long as the store still gives a date for it: a game on sale whose store dates are
+  all placeholders has no event. Games with no date have no event. Add-ons are left off unless you
+  pass `--include-addons`.
 
 An event's details look like this:
 
@@ -145,9 +147,10 @@ A run either succeeds completely or changes nothing. The exit status is:
 Status 1 comes with a message on stderr. It covers a request that still fails after three attempts
 (network errors, 429 and 5xx are retried, after 2 s and then 4 s, or the server's `Retry-After` up
 to 30 s); a wishlist response of a shape the tool does not know; a list with no products at all (a
-cleared list or a glitch in the service must not blank your calendar); and a disagreement between
-the wishlist and the catalog about whether a product has a release date, which means one of them
-has changed its format.
+cleared list or a glitch in the service must not blank your calendar); a catalog answer that holds
+none of the products on the list; and a disagreement between the wishlist and the catalog about
+whether a product has a release date and can be bought, which means one of them has changed its
+format.
 
 A wishlist that cannot be read answers with HTTP 401, 403 or 404, or with 500 for an ID that is
 well formed but names no list. The tool then says to check that the list is Public and that the ID
@@ -215,8 +218,11 @@ wishlist items and change the list's visibility, so treat it as sensitive.
   when its listing carries a placeholder day. Treat a `(date TBC)` event as a guess.
 - **Undocumented services.** The wishlist and Game Pass come from xbox.com's own store API
   (`emerald.xboxservices.com`), and the catalog is Microsoft's Display Catalog. None of it is a
-  documented, supported API, and it can change without notice. When it does, the tool fails with
-  status 1 instead of writing a wrong calendar.
+  documented, supported API, and it can change without notice. The tool fails with status 1,
+  leaving the last calendar in place, on the changes it checks for: a response of the wrong shape,
+  a catalog answer that holds none of the list, or a product the wishlist dates that the catalog
+  gives no unlock time or nothing to buy for. A change those checks miss can still put a wrong date
+  on the calendar.
 - **One market tested.** It was written and checked against the US store (`US`, `en-US`). Other
   markets and locales are passed through to the services, but dates, editions and availability vary
   by market and nothing here checks them.

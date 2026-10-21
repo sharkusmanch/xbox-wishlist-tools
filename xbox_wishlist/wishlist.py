@@ -105,9 +105,11 @@ def parse_wishlist(payload: dict) -> list[WishlistItem]:
     Raises ``WishlistFormatError`` if the response lacks the expected keys, or any product entry
     has no ``productId``. An entry is never skipped: that would quietly shorten the calendar.
     It also raises if the list has products but the response has no usable ``productSummaries``
-    (the key is missing or empty, or holds no entry with a ``productId``): the summaries are what
-    the cross-check that spots a change in the catalog's format compares against, and without
-    them it would be switched off without a word. A list with no products needs none.
+    (the key is missing or empty, or holds no entry with a ``productId``), or has summaries only
+    for products that are not on the list: the summaries are what the cross-check that spots a
+    change in the catalog's format compares against, and without them it would be switched off
+    without a word. A list with no products needs none, and a product may lack a summary of its
+    own as long as another on the list has one.
     """
     products = _chosen_list(payload)["products"]
     summaries = _summaries_by_product(payload)
@@ -121,6 +123,10 @@ def parse_wishlist(payload: dict) -> list[WishlistItem]:
         earlier = kept.get(item.product_id)
         if earlier is None or _added_before(item, earlier):
             kept[item.product_id] = item
+    if kept and not any(product_id in summaries for product_id in kept):
+        raise WishlistFormatError(
+            "the wishlist response's 'productSummaries' describe none of the products it lists"
+        )
     return sorted(kept.values(), key=_by_added_then_id)
 
 

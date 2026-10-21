@@ -112,10 +112,10 @@ def build_record(
 
     ``unlock`` is the wishlisted product's own moment. A product that cannot be bought has no
     moment of its own (a base game whose editions are what is sold, or a listing not on sale yet),
-    so it takes the standard launch of its game, then the first Game Pass entry still to come. A
-    product that can be bought gets no such stand-in: with no date of its own it is released if on
-    sale now, and otherwise unannounced, or only estimated when its listing carries a day still to
-    come (that day then stands in for ``unlock``).
+    so it takes the standard launch of its game, then the first Game Pass entry (one that has
+    passed too: the game came out then). A product that can be bought gets no such stand-in: with
+    no date of its own it is released if on sale now, and otherwise unannounced, or only estimated
+    when its listing carries a day still to come (that day then stands in for ``unlock``).
 
     An edition that the catalog dates a little after its game's standard launch, by no more than
     ``LISTING_DATE_TOLERANCE``, unlocks with the game: ``unlock`` is capped at ``standard``, before
@@ -132,7 +132,7 @@ def build_record(
     purchasable, preorder = is_purchasable(product), is_preorder(product)
     unlock = own_unlock(product)
     if unlock is None and not purchasable:
-        unlock = standard if standard is not None else _earliest_entry_after(passes, now)
+        unlock = standard if standard is not None else _earliest_entry(passes)
     # A bundle's own date can fall a little after the game's real launch (a day and a half has been
     # seen). It is listing metadata, and the bundle unlocks when the game does, so the launch caps
     # it. Not only while the launch is still to come: the event would otherwise move to the late
@@ -237,9 +237,13 @@ def _edition_unlocks(editions: dict[str, dict], *, leaving_out: str) -> tuple[Ed
     return tuple(sorted(found, key=lambda entry: (entry.unlock.instant, entry.product_id)))
 
 
-def _earliest_entry_after(passes: tuple[PassWindow, ...], now: datetime) -> Unlock | None:
-    """The first moment a Game Pass tier takes the game in, if that is still to come."""
-    entries = [window.entry for window in passes if window.entry is not None and window.entry > now]
+def _earliest_entry(passes: tuple[PassWindow, ...]) -> Unlock | None:
+    """The first moment a Game Pass tier takes the game in, whether or not it has passed.
+
+    For a game nothing else dates, that is when it comes out: once the moment has passed the game
+    is released, not unannounced.
+    """
+    entries = [window.entry for window in passes if window.entry is not None]
     return Unlock(min(entries)) if entries else None
 
 

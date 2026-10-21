@@ -480,6 +480,23 @@ def test_parse_wishlist_unusable_summaries_fail_too(listed):
         parse_wishlist(payload)
 
 
+def test_parse_wishlist_summaries_only_for_other_products_fail():
+    # Summaries that describe none of the listed products leave the cross-check as blind as no
+    # summaries at all. One product of several without a summary of its own is still fine.
+    products = [
+        ("9TEST0000001", "0010", "2026-10-19T08:00:00Z"),
+        ("9TEST0000002", "0010", "2026-10-20T08:00:00Z"),
+    ]
+    others = [summary("9TEST0000009", "Example Other Quest")]
+
+    with pytest.raises(WishlistFormatError, match="productSummaries"):
+        parse_wishlist(wishlist_payload(products, others))
+
+    quest = summary("9TEST0000002", "Example Quest")
+    first, second = parse_wishlist(wishlist_payload(products, [*others, quest]))
+    assert (first.summary, second.summary) == ({}, quest)
+
+
 def test_parse_wishlist_with_no_products_needs_no_summaries():
     assert parse_wishlist({"wishlists": [{"products": []}]}) == []
     assert parse_wishlist(wishlist_payload([], [])) == []

@@ -92,6 +92,17 @@ def test_parse_instant_sentinel_year_boundary():
     assert parse_instant("9999-12-31T23:59:59-05:00") is None
 
 
+def test_parse_instant_years_before_1900_are_placeholders():
+    # .NET's DateTime.MinValue and the earliest date SQL Server holds, both written where a service
+    # means "always" or "no date". Nothing the store sells unlocks before 1900.
+    assert parse_instant("0001-01-01T00:00:00.0000000Z") is None
+    assert parse_instant("1753-01-01T00:00:00.0000000Z") is None
+    assert parse_instant("1899-12-31T23:59:59Z") is None
+    assert parse_instant("1900-01-01T00:00:00Z") == datetime(1900, 1, 1, tzinfo=UTC)
+    # The year is judged on the UTC instant, as for the far-future placeholder.
+    assert parse_instant("1900-01-01T00:30:00+01:00") is None
+
+
 # --- Unlock -------------------------------------------------------------------
 
 

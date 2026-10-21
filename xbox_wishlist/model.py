@@ -2,7 +2,9 @@
 the record of what is known about one wishlisted product.
 
 Microsoft marks a missing date with a far-future placeholder (``9998-12-30T00:00:00Z``) instead of
-leaving the field out, so ``parse_instant`` folds the placeholder into ``None``.
+leaving the field out, so ``parse_instant`` folds the placeholder into ``None``. The earliest
+dates a .NET or SQL Server value can hold (``0001-01-01``, ``1753-01-01``), written for "always"
+or "no date", are folded the same way.
 """
 
 import re
@@ -11,6 +13,10 @@ from datetime import UTC, datetime, timedelta, timezone
 
 # An instant in this year or later is a "no date" placeholder, never a real date.
 SENTINEL_YEAR = 2700
+
+# An instant before this year is a placeholder too: .NET's DateTime.MinValue (0001-01-01) or the
+# earliest date SQL Server holds (1753-01-01). Nothing the store sells unlocks before 1900.
+EARLIEST_YEAR = 1900
 
 _INSTANT = re.compile(
     r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})"
@@ -36,7 +42,8 @@ def parse_instant(value: str | None) -> datetime | None:
     no zone is rejected rather than guessed at.
 
     Returns ``None`` for a missing value, one that is not a well-formed instant, and any instant
-    in the year 2700 or later (judged in UTC): that is Microsoft's "no date" placeholder.
+    in the year 2700 or later, or before 1900 (judged in UTC): those are placeholders, Microsoft's
+    "no date" and the earliest dates .NET and SQL Server can hold.
     """
     if not isinstance(value, str):  # raw JSON can hold any type
         return None
@@ -56,7 +63,7 @@ def parse_instant(value: str | None) -> datetime | None:
         ).astimezone(UTC)
     except (ValueError, OverflowError):  # no such calendar date or time, or beyond datetime's range
         return None
-    return None if instant.year >= SENTINEL_YEAR else instant
+    return instant if EARLIEST_YEAR <= instant.year < SENTINEL_YEAR else None
 
 
 @dataclass(frozen=True)
