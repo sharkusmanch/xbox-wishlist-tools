@@ -340,6 +340,76 @@ def test_cross_check_lets_legitimate_gaps_through():
     assert [(r.kind, r.unlock) for r in records] == [("unannounced", None)] * 2
 
 
+TBC_DAY = "2026-11-19T05:00:00.0000000Z"
+
+
+def pre_order_listed_for_its_date(actions):
+    """A game on pre-order for ``TBC_DAY`` whose listing carries that instant too, as the store
+    writes them; ``actions`` are what its one availability offers."""
+    return dcat_product(
+        BROKEN,
+        "Example Unreadable Quest",
+        orig=TBC_DAY,
+        skus=[
+            sku(
+                "0017",
+                preorder=True,
+                availabilities=[availability(actions, preorder_date=TBC_DAY)],
+            )
+        ],
+    )
+
+
+def test_a_healthy_pre_order_passes_the_cross_check():
+    client = make_client(
+        [summary(BROKEN, "Example Unreadable Quest", release_date=TBC_DAY)],
+        pre_order_listed_for_its_date(("Details", "Purchase")),
+    )
+
+    [record] = run(client)
+
+    assert (record.kind, record.unlock) == ("concrete", unlock(2026, 11, 19, 5))
+
+
+def test_cross_check_catches_a_dated_product_with_nothing_to_buy():
+    # The same pre-order once "Purchase" has gone from what the catalog shows: it reads as a
+    # listing that cannot be bought yet, so its date is only an estimate, and the timed launch
+    # would become an all-day "date TBC" event. The wishlist still dates it, which it does only for
+    # a product the store sells or pre-sells: the two disagree, so one of them has changed shape.
+    client = make_client(
+        [summary(BROKEN, "Example Unreadable Quest", release_date=TBC_DAY)],
+        pre_order_listed_for_its_date(("Details",)),
+    )
+
+    with pytest.raises(CrossCheckError) as excinfo:
+        run(client)
+
+    message = str(excinfo.value)
+    assert BROKEN in message
+    assert "Example" not in message  # product IDs only
+    assert TEST_LIST_ID not in message
+    assert game_pass_lookups(client) == []
+
+
+def test_cross_check_covers_add_ons():
+    # The check is of the catalog, and add-ons come from it too: an add-on the wishlist dates but
+    # the catalog gives no date and nothing to buy fails the run like a game would.
+    client = make_client(
+        [summary(ADDON, "Example Quest Season Pass", kind="Durable", release_date=PREMIUM_UNLOCKS)],
+        dcat_product(
+            ADDON,
+            "Example Quest Season Pass",
+            kind="Durable",
+            skus=[sku("0017", preorder=True, availabilities=[availability(("Details",))])],
+        ),
+    )
+
+    with pytest.raises(CrossCheckError) as excinfo:
+        run(client)
+
+    assert ADDON in str(excinfo.value)
+
+
 def test_game_pass_404_degrades():
     # Emerald does not know the game (the fake answers 404 for any ID it was not given).
     client = make_client(

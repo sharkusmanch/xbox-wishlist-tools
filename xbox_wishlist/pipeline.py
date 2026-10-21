@@ -50,7 +50,8 @@ class EmptyWishlistError(Exception):
 
 
 class CrossCheckError(Exception):
-    """The wishlist and the catalog disagree about whether products have a release date.
+    """The wishlist and the catalog disagree about whether products have a release date and can
+    be bought.
 
     The message names the products by ID.
     """
@@ -65,9 +66,10 @@ def collect(
 
     Raises ``EmptyWishlistError`` for a list with no products. Raises ``CrossCheckError`` when the
     wishlist's own summaries give a release date for a product that comes out of the catalog with
-    no unlock time, which is how a change in the catalog's format shows. It must not pass as "no
-    date announced". The check is made on the records the catalog alone gives, before Game Pass is
-    asked, so a date from Game Pass cannot hide the failure.
+    no unlock time, or as one that cannot be bought (an estimate), which is how a change in the
+    catalog's format shows. It must not pass as "no date announced" or "date TBC". The check is
+    made on the records the catalog alone gives, before Game Pass is asked, so a date from Game
+    Pass cannot hide the failure.
 
     A failed request surfaces as the client's ``FetchError``, and a wishlist of the wrong shape as
     ``WishlistFormatError``. The one exception is a Game Pass 404, which only says the game is on
@@ -184,26 +186,28 @@ def _windows(found: list[PassEntry], names: dict[str, str]) -> tuple[PassWindow,
 
 
 def _cross_check(items: list[WishlistItem], records: list[GameRecord]) -> None:
-    """Fail if the wishlist dates a product that the catalog gave no unlock time for.
+    """Fail if the wishlist dates a product that the catalog gave no unlock time, or nothing to
+    buy, for.
 
     ``records`` must be the ones the catalog alone gives: a stand-in date from Game Pass would
     hide the very failure this looks for.
 
     A summary carries a ``releaseDate`` only for a product the store sells or pre-sells, and the
-    catalog then shows it as one that can be bought. The two disagreeing means one of them has
-    changed shape. A date the publisher withdrew is gone from both, so it passes. A product the
-    catalog did not return is described from the summary, so there is nothing to compare.
+    catalog then shows it as one that can be bought, with an unlock time. A record with no unlock,
+    or only an estimate (a listing date on something that cannot be bought), disagrees: one of
+    the two has changed shape. A date the publisher withdrew is gone from both, so it passes. A
+    product the catalog did not return is described from the summary, so there is nothing to
+    compare.
     """
     undated = [
         record.product_id
         for item, record in zip(items, records, strict=True)
         if not record.catalog_missing
-        and record.unlock is None
+        and (record.unlock is None or record.kind == "estimated")
         and parse_instant(item.summary.get("releaseDate")) is not None
     ]
     if undated:
         raise CrossCheckError(
-            "the wishlist gives a release date but the catalog gives no unlock time for: "
-            + ", ".join(undated)
-            + " (has the catalog's format changed?)"
+            "the wishlist gives a release date but the catalog gives no unlock time, or nothing "
+            "to buy, for: " + ", ".join(undated) + " (has the catalog's format changed?)"
         )
