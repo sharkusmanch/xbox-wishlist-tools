@@ -46,13 +46,16 @@ def wishlisted(pid, **summary_fields):
     return WishlistItem(pid, "0010", ADDED, entry)
 
 
-def base_game(*editions, licence=()):
-    """The base game: it bundles nothing and is not sold itself, but lists its editions."""
+def base_game(*editions, licence=(), listed=SENTINEL_DATE):
+    """The base game: it bundles nothing and is not sold itself, but lists its editions.
+
+    ``listed`` is the date on its listing, the store's placeholder unless given.
+    """
     skus = []
     if licence:
         skus = [sku(availabilities=[availability(("License", "Details"), licence=licence)])]
     related = [(pid, "Bundle") for pid in editions]
-    return dcat_product(BASE, "Example Quest", related=related, skus=skus)
+    return dcat_product(BASE, "Example Quest", related=related, skus=skus, orig=listed)
 
 
 def edition(pid, title, when):
@@ -196,6 +199,76 @@ def test_standard_launch_window(later, standard):
     other = edition(STANDARD, "Example Quest Standard Edition", later)
 
     assert standard_launch(base_game(), [early, other]).iso() == standard
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        pytest.param("2030-12-30T00:00:00Z", id="a-placeholder-day-after-every-unlock"),
+        pytest.param("2020-01-01T00:00:00Z", id="a-day-before-every-unlock"),
+    ],
+)
+def test_anchor_window_empty_falls_back_to_earliest_rule(listed):
+    # A listing date that none of the unlocks is near (a placeholder day, say) anchors nothing:
+    # the launch is the latest unlock within two weeks of the earliest, as without a date.
+    early = edition(PREMIUM, "Example Quest Premium Edition", "2027-02-18T16:00:00Z")
+    launch = edition(STANDARD, "Example Quest Standard Edition", "2027-02-23T16:00:00Z")
+    later = edition(COMPLETE, "Example Quest Complete Edition", "2028-03-01T17:00:00Z")
+
+    assert standard_launch(base_game(listed=listed), [early, launch, later]) == unlock(
+        2027, 2, 23, 16
+    )
+
+
+@pytest.mark.parametrize(
+    ("dates", "standard"),
+    [
+        pytest.param(
+            ("2025-05-01T04:00:00Z", "2025-05-03T00:00:00Z"),
+            "2025-05-03",
+            id="two-days-after-the-listing-counts",
+        ),
+        pytest.param(
+            ("2025-05-01T04:00:00Z", "2025-05-03T00:00:01Z"),
+            "2025-05-01T04:00Z",
+            id="a-second-more-does-not",
+        ),
+        pytest.param(
+            ("2025-01-21T00:00:00Z", "2025-04-17T00:00:00Z"),
+            "2025-04-17",
+            id="two-weeks-before-the-listing-counts",
+        ),
+        pytest.param(
+            ("2025-01-21T00:00:00Z", "2025-04-16T23:59:59Z"),
+            "2025-01-21",
+            id="a-second-more-does-not-either",
+        ),
+    ],
+)
+def test_anchor_window_bounds(dates, standard):
+    # The base is listed for 2025-05-01, a bare date. An unlock can be the launch from two weeks
+    # before that date to two days after it. In the last two cases the first date is a stray
+    # from months earlier: it is the answer only when the second date misses the window.
+    first, second = (
+        edition(pid, "Example Quest Edition", when)
+        for pid, when in zip((PREMIUM, STANDARD), dates, strict=True)
+    )
+
+    base = base_game(listed="2025-05-01T00:00:00Z")
+
+    assert standard_launch(base, [first, second]).iso() == standard
+
+
+def test_stray_early_edition_ignored_when_base_dated():
+    # Without licence keys the same holds: an edition dated months before the base's own date
+    # does not pull the launch back to itself.
+    stray = released_edition(COLLECTOR, "Example Quest Founder's Edition", "2025-02-01T00:00:00Z")
+    early = edition(PREMIUM, "Example Quest Premium Edition", "2025-04-28T04:00:00Z")
+    launch = edition(STANDARD, "Example Quest Standard Edition", "2025-05-01T04:00:00Z")
+
+    base = base_game(listed="2025-05-01T00:00:00Z")
+
+    assert standard_launch(base, [stray, early, launch]) == unlock(2025, 5, 1, 4)
 
 
 # --- classify -----------------------------------------------------------------
@@ -345,25 +418,29 @@ def test_later_edition_of_released_game_keeps_own_date(launch):
     assert record.unlock.iso() == "2027-03-01T17:00Z"
 
 
+RELEASE_KEYS = [
+    (f"big:{STANDARD}:0010", "2025-05-01T04:00:00Z"),
+    (f"big:{COMPLETE}:0017", "2027-03-01T17:00:00Z"),
+]
+
+
 @pytest.mark.parametrize(
-    "licence",
+    ("licence", "listed"),
     [
-        pytest.param((), id="from-the-editions"),
+        pytest.param((), SENTINEL_DATE, id="from-the-editions"),
+        pytest.param(RELEASE_KEYS, SENTINEL_DATE, id="from-the-licence-unlocks"),
+        pytest.param((), "2025-05-01T00:00:00Z", id="from-the-editions-and-a-listing-date"),
         pytest.param(
-            [
-                (f"big:{STANDARD}:0010", "2025-05-01T04:00:00Z"),
-                (f"big:{COMPLETE}:0017", "2027-03-01T17:00:00Z"),
-            ],
-            id="from-the-licence-unlocks",
+            RELEASE_KEYS, "2025-05-01T00:00:00Z", id="from-the-licence-unlocks-and-a-date"
         ),
     ],
 )
-def test_later_edition_of_released_game_is_not_standard(licence):
+def test_later_edition_of_released_game_is_not_standard(licence, listed):
     # The game came out in 2025 as the Standard Edition. A Complete Edition on pre-order for 2027
     # is a later release: it must not turn the game into an event still to come, nor make the
-    # Standard Edition look like early access.
+    # Standard Edition look like early access. The base's own date, when it has one, agrees.
     products = catalog(
-        base_game(STANDARD, COMPLETE, licence=licence),
+        base_game(STANDARD, COMPLETE, licence=licence, listed=listed),
         released_edition(STANDARD, "Example Quest Standard Edition", "2025-05-01T04:00:00Z"),
         edition(COMPLETE, "Example Quest Complete Edition", "2027-03-01T17:00:00Z"),
     )
@@ -379,6 +456,34 @@ def test_later_edition_of_released_game_is_not_standard(licence):
     # The Standard Edition on the list comes out the same.
     standard_edition = build_record(wishlisted(STANDARD), products, (), NOW)
     assert (standard_edition.kind, standard_edition.standard) == ("released", record.standard)
+
+
+def test_stray_early_licence_key_ignored_when_base_dated():
+    # The base lists a licence key from three months before the launch, which is no early-access
+    # window. The base's own date says which of its unlocks belong to the launch.
+    base = base_game(
+        PREMIUM,
+        STANDARD,
+        listed="2023-09-06T00:00:00Z",
+        licence=[
+            (f"big:{COMPLETE}:0017", "2023-06-01T00:00:00Z"),
+            (f"big:{PREMIUM}:0017", "2023-09-01T04:00:00Z"),
+            (f"big:{STANDARD}:0017", "2023-09-06T04:00:00Z"),
+        ],
+    )
+    products = catalog(
+        base,
+        released_edition(PREMIUM, "Example Quest Premium Edition", "2023-09-01T04:00:00Z"),
+        released_edition(STANDARD, "Example Quest Standard Edition", "2023-09-06T04:00:00Z"),
+    )
+
+    record = build_record(wishlisted(BASE), products, (), NOW)
+
+    premium = EditionUnlock(PREMIUM, "Example Quest Premium Edition", unlock(2023, 9, 1, 4))
+    assert record.kind == "released"
+    assert record.standard.iso() == "2023-09-06T04:00Z"
+    assert record.unlock == record.standard
+    assert record.early_access == (premium,)
 
 
 # --- build_record: dates and kinds --------------------------------------------

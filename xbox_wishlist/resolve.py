@@ -30,6 +30,10 @@ from xbox_wishlist.wishlist import WishlistItem
 # Early-access windows are 1-7 days in practice; an unlock further out is a later release.
 EARLY_ACCESS_WINDOW = timedelta(days=14)
 
+# A listing date is often a bare date (00:00Z) while the real unlock falls later that day, or after
+# midnight UTC for an evening launch in the US.
+LISTING_DATE_TOLERANCE = timedelta(days=2)
+
 # A Game Pass tier that takes the game in within this long after the standard launch counts as
 # being there at launch.
 _GAME_PASS_GRACE = timedelta(days=1)
@@ -58,17 +62,24 @@ def standard_launch(base: dict | None, editions: list[dict]) -> Unlock | None:
 
     The unlocks to go by are the base game's licence unlocks where there are any (an edition
     bundle can be dated after the true launch, a real "Standard Edition" by a day and a half, so
-    the licence comes first), and otherwise those of the ``editions`` and the base. Only the ones
-    within ``EARLY_ACCESS_WINDOW`` of the earliest count: early access runs just ahead of the
-    launch, while an edition dated much later (a complete edition of a game that is already out)
-    is a later release. Of those, the latest is the standard launch.
+    the licence comes first), and otherwise those of the ``editions`` and the base. Early access
+    runs just ahead of the launch, while an unlock far from it belongs to another release (a
+    complete edition of a game that is already out) or is a stray (a key from months before).
+
+    So the base game's own listing date, when it has a real one, anchors the search: the launch is
+    the latest unlock from ``EARLY_ACCESS_WINDOW`` before that date to ``LISTING_DATE_TOLERANCE``
+    after it. Without a date, or when no unlock is near it (the listing may be a placeholder
+    day), it is the latest unlock within ``EARLY_ACCESS_WINDOW`` of the earliest one.
     """
-    if base is not None:
-        licences = licence_unlocks(base)
-        if licences:
-            return _launch_among(licences)
-    products = ([base] if base is not None else []) + editions
-    return _launch_among(unlock for unlock in map(own_unlock, products) if unlock is not None)
+    unlocks = _launch_candidates(base, editions)
+    anchor = listing_date(base) if base is not None else None
+    if anchor is not None:
+        start = anchor.instant - EARLY_ACCESS_WINDOW
+        end = anchor.instant + LISTING_DATE_TOLERANCE
+        near = [unlock for unlock in unlocks if start <= unlock.instant <= end]
+        if near:
+            return _latest(near)
+    return _launch_among(unlocks)
 
 
 def classify(unlock: Unlock | None, *, on_sale: bool, listing: Unlock | None, now: datetime) -> str:
@@ -232,14 +243,30 @@ def _game_pass_at_launch(passes: tuple[PassWindow, ...], reference: Unlock | Non
     return any(window.entry is not None and window.entry <= cutoff for window in passes)
 
 
-def _launch_among(unlocks: Iterable[Unlock]) -> Unlock | None:
+def _launch_candidates(base: dict | None, editions: list[dict]) -> list[Unlock]:
+    """The unlocks the standard launch is found among.
+
+    The base game's licence unlocks if it has any, otherwise the own unlocks of the editions and
+    the base.
+    """
+    if base is not None:
+        licences = licence_unlocks(base)
+        if licences:
+            return licences
+    products = ([base] if base is not None else []) + editions
+    return [unlock for unlock in map(own_unlock, products) if unlock is not None]
+
+
+def _launch_among(unlocks: list[Unlock]) -> Unlock | None:
     """The latest unlock within ``EARLY_ACCESS_WINDOW`` of the earliest one; ``None`` if none."""
-    dated = list(unlocks)
-    if not dated:
+    if not unlocks:
         return None
-    cutoff = min(unlock.instant for unlock in dated) + EARLY_ACCESS_WINDOW
-    in_window = [unlock for unlock in dated if unlock.instant <= cutoff]
-    return max(in_window, key=lambda unlock: unlock.instant)
+    cutoff = min(unlock.instant for unlock in unlocks) + EARLY_ACCESS_WINDOW
+    return _latest(unlock for unlock in unlocks if unlock.instant <= cutoff)
+
+
+def _latest(unlocks: Iterable[Unlock]) -> Unlock | None:
+    return max(unlocks, key=lambda unlock: unlock.instant, default=None)
 
 
 def _platforms(summary: dict) -> tuple[str, ...]:
