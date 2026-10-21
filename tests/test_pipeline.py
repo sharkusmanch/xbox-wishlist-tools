@@ -302,6 +302,27 @@ def test_cross_check_failure():
     assert TEST_LIST_ID not in message
 
 
+def test_game_pass_date_does_not_hide_a_cross_check_failure():
+    # The catalog gives this game no date and nothing to buy, yet the wishlist says the store sells
+    # it with a release date: as if the catalog's format had changed. Game Pass does date the game,
+    # and is the last resort for a game nothing else dates, but the check is of the catalog, so
+    # that stand-in must not hide the failure.
+    client = make_client(
+        [summary(BROKEN, "Example Unreadable Quest", release_date=STANDARD_UNLOCKS)],
+        unreadable_game(BROKEN),
+        game_pass(PASS_ULTIMATE, "Example Pass Ultimate"),
+        emerald_products={
+            BROKEN: emerald_product(BROKEN, {PASS_ULTIMATE: (STANDARD_UNLOCKS, None)})
+        },
+    )
+
+    with pytest.raises(CrossCheckError) as excinfo:
+        run(client)
+
+    assert BROKEN in str(excinfo.value)
+    assert game_pass_lookups(client) == []  # a run that has failed does not go on to ask
+
+
 def test_cross_check_lets_legitimate_gaps_through():
     # A game with no date anywhere, and one whose date the publisher withdrew (its summary then
     # carries the store's placeholder), are unannounced: both sources agree there is no date.

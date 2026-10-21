@@ -8,8 +8,12 @@ yet, so the number of requests does not grow with the size of the list.
 3. the products the wishlisted editions may belong to (their base candidates);
 4. the editions each base game lists;
 5. Game Pass, for each game that is not out yet: one request per distinct game;
-6. the catalog's products for the Game Pass tiers found, which give the tiers their names;
-7. a cross-check of the records against the wishlist's own summaries.
+6. the catalog's products for the Game Pass tiers found, which give the tiers their names.
+
+After round 4 the records are built from the catalog alone and cross-checked against the
+wishlist's own summaries. The check comes before Game Pass is asked and never sees its dates: a
+stand-in date from Game Pass must not hide a catalog that has stopped dating products. The records
+of the games Game Pass has windows for are then built again with them.
 
 Only games are followed to their base and editions, and only games are given Game Pass windows: an
 add-on has none of its own, and must not borrow its game's launch (see ``resolve.build_record``).
@@ -62,7 +66,8 @@ def collect(
     Raises ``EmptyWishlistError`` for a list with no products. Raises ``CrossCheckError`` when the
     wishlist's own summaries give a release date for a product that comes out of the catalog with
     no unlock time, which is how a change in the catalog's format shows. It must not pass as "no
-    date announced". A date that Game Pass supplies counts as an unlock time.
+    date announced". The check is made on the records the catalog alone gives, before Game Pass is
+    asked, so a date from Game Pass cannot hide the failure.
 
     A failed request surfaces as the client's ``FetchError``, and a wishlist of the wrong shape as
     ``WishlistFormatError``. The one exception is a Game Pass 404, which only says the game is on
@@ -94,7 +99,12 @@ def collect(
     )
     _log_gaps(items, products, bases)
 
+    # The records the catalog alone gives. The cross-check is of the catalog, so it is made on
+    # these and before Game Pass is asked: a stand-in date from Game Pass must not hide a catalog
+    # that has stopped dating products, and a run that has failed need not make more requests.
     records = [build_record(item, products, (), now) for item in items]
+    _cross_check(items, records)
+
     targets = _game_pass_targets(items, records, bases)
     entries = {  # round 5
         target: fetch_pass_entries(client, target, locale)
@@ -105,15 +115,12 @@ def collect(
     passes = {
         pid: _windows(entries[target], names) for pid, target in targets.items() if entries[target]
     }
-    records = [
+    return [
         build_record(item, products, passes[item.product_id], now)
         if item.product_id in passes
         else record
         for item, record in zip(items, records, strict=True)
     ]
-
-    _cross_check(items, records)
-    return records
 
 
 # --- helpers ------------------------------------------------------------------------
@@ -178,6 +185,9 @@ def _windows(found: list[PassEntry], names: dict[str, str]) -> tuple[PassWindow,
 
 def _cross_check(items: list[WishlistItem], records: list[GameRecord]) -> None:
     """Fail if the wishlist dates a product that the catalog gave no unlock time for.
+
+    ``records`` must be the ones the catalog alone gives: a stand-in date from Game Pass would
+    hide the very failure this looks for.
 
     A summary carries a ``releaseDate`` only for a product the store sells or pre-sells, and the
     catalog then shows it as one that can be bought. The two disagreeing means one of them has
