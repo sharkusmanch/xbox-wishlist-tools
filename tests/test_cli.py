@@ -5,6 +5,7 @@ names and one made-up wishlist ID. The times in the expected strings are worked 
 zone rules, not by running the code under test.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -31,7 +32,13 @@ from xwc import main
 SCRIPT = Path(__file__).resolve().parent.parent / "xwc.py"
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 
-OUTPUT_FILES = ("wishlist.json", "successful.txt", "concrete.txt", "wishlist.ics")
+OUTPUT_FILES = (
+    "wishlist.json",
+    "successful.txt",
+    "concrete.txt",
+    "wishlist.ics",
+    "wishlist.meta.json",
+)
 
 QUEST = "9TESTBASE001"  # a game that is not out yet, with two editions
 PREMIUM = "9TESTPREM001"  # its Premium edition, which unlocks five days ahead of the launch
@@ -176,7 +183,7 @@ def run(client, out, *args, wishlist=TEST_LIST_ID):
 
 
 def seed_outputs(out: Path) -> dict[str, bytes]:
-    """The four files as an earlier run left them, with contents that no run would write."""
+    """The five files as an earlier run left them, with contents that no run would write."""
     out.mkdir(parents=True, exist_ok=True)
     before = {name: f"left by an earlier run: {name}\r\n".encode() for name in OUTPUT_FILES}
     for name, data in before.items():
@@ -242,14 +249,14 @@ def description_of(event: dict[str, str]) -> list[str]:
 # --- a run that works -------------------------------------------------------------
 
 
-def test_success_writes_four_files(tmp_path, capsys):
+def test_success_writes_five_files(tmp_path, capsys):
     out = tmp_path / "out"
 
     status = run(store(), out)
 
     captured = capsys.readouterr()
     assert status == 0
-    assert sorted(contents(out)) == sorted(OUTPUT_FILES)  # these four, and no temporary beside them
+    assert sorted(contents(out)) == sorted(OUTPUT_FILES)  # these five, and no temporary beside them
     assert captured.out == f"4 items: 2 concrete, 1 released, 0 estimated, 1 unannounced -> {out}\n"
     assert captured.err == ""  # a clean run is a quiet one
     assert TEST_LIST_ID not in captured.out
@@ -274,6 +281,43 @@ def test_success_writes_four_files(tmp_path, capsys):
         (PREMIUM, "concrete"),
         (SEQUEL, "unannounced"),
     ]
+
+
+def test_meta_describes_the_json_it_sits_beside(tmp_path):
+    out = tmp_path / "out"
+
+    assert run(store(), out) == 0
+
+    raw = (out / "wishlist.json").read_bytes()
+    meta = json.loads((out / "wishlist.meta.json").read_text(encoding="utf-8"))
+    assert meta["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert meta["count"] == len(json.loads(raw))
+    assert meta["generated_at"] == "2026-10-20T12:00:00Z"
+
+
+def test_meta_is_the_last_data_file_moved_into_place(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    moved = []
+    real_replace = os.replace
+
+    def recording_replace(source, destination):
+        moved.append(Path(destination).name)
+        real_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", recording_replace)
+
+    assert run(store(), out) == 0
+
+    assert len(moved) == 5
+    assert moved[4] == "wishlist.meta.json"
+
+
+def test_wishlist_json_is_still_a_bare_list(tmp_path):
+    out = tmp_path / "out"
+
+    assert run(store(), out) == 0
+
+    assert isinstance(json.loads((out / "wishlist.json").read_text(encoding="utf-8")), list)
 
 
 def test_success_replaces_the_previous_outputs(tmp_path):

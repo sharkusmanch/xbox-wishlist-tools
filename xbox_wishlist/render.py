@@ -3,7 +3,7 @@
 * ``render_ics``: the calendar, one event per dated game;
 * ``render_lines``: the name-sorted text lists that a change watcher compares between runs;
 * ``render_json``: every record, for other programs to read;
-* ``write_outputs``: puts the four files in place without ever leaving a half-written one.
+* ``write_outputs``: puts the files in place without ever leaving a half-written one.
 
 An event sits at the moment the store says the wishlisted edition unlocks, written in UTC so the
 calendar app shows it in the reader's own zone. The times in the description are in the display
@@ -13,6 +13,7 @@ An instant at exactly 00:00:00 UTC stands for a day, not for a time of day (see 
 is never shown as a clock time: its event is all-day, and the description gives the date.
 """
 
+import hashlib
 import json
 import os
 import tempfile
@@ -187,6 +188,21 @@ def render_json(records: Iterable[GameRecord]) -> str:
     """
     entries = [_json_record(record) for record in sorted(records, key=lambda r: r.product_id)]
     return json.dumps(entries, indent=2, ensure_ascii=False) + "\n"
+
+
+def render_meta(json_text: str, count: int, generated_at: datetime) -> str:
+    """The sidecar of ``wishlist.json``: when the run was, how many products, and a hash of its bytes.
+
+    ``json_text`` is the text ``render_json`` gave, hashed as the UTF-8 it is written as, so a
+    reader can tell that the file it read is whole and which run made it. ``generated_at`` is
+    written in UTC as ``YYYY-MM-DDTHH:MM:SSZ``. The text ends in a newline.
+    """
+    meta = {
+        "generated_at": generated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "count": count,
+        "sha256": hashlib.sha256(json_text.encode("utf-8")).hexdigest(),
+    }
+    return json.dumps(meta, indent=2) + "\n"
 
 
 def write_outputs(output_dir: Path, files: dict[str, str]) -> None:

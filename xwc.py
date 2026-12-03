@@ -2,8 +2,10 @@
 
     python xwc.py --wishlist <ID or Share link> --output-dir output --timezone America/Los_Angeles
 
-Four files are written to the output directory: ``wishlist.json``, ``successful.txt``,
-``concrete.txt`` and ``wishlist.ics``. A run either replaces all four or changes none of them.
+Five files are written to the output directory: ``wishlist.json``, ``successful.txt``,
+``concrete.txt``, ``wishlist.ics`` and ``wishlist.meta.json`` (when the run was, how many products,
+and the SHA-256 of ``wishlist.json``; it is moved into place last). A run either replaces all five
+or changes none of them.
 
 Exit status: 0 for success; 1 when the wishlist or the store could not be read, or the files could
 not be written (the files already there are left as they were); 2 for a usage error.
@@ -27,7 +29,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from xbox_wishlist.http import Client, FetchError
 from xbox_wishlist.model import GameRecord
 from xbox_wishlist.pipeline import CrossCheckError, EmptyWishlistError, collect
-from xbox_wishlist.render import render_ics, render_json, render_lines, write_outputs
+from xbox_wishlist.render import render_ics, render_json, render_lines, render_meta, write_outputs
 from xbox_wishlist.wishlist import WishlistFormatError, WishlistIdError, parse_wishlist_id
 
 WISHLIST_ENV = "XBOX_WISHLIST"
@@ -90,7 +92,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="xwc.py",
         description=(
             "Turn a public Xbox wishlist into a release calendar (wishlist.ics), two text lists "
-            "(successful.txt, concrete.txt) and a JSON dump (wishlist.json)."
+            "(successful.txt, concrete.txt), a JSON dump (wishlist.json) and its sidecar (wishlist.meta.json)."
         ),
         epilog=(
             "exit status: 0 success; 1 the wishlist or the store could not be read, or the files "
@@ -113,7 +115,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("output"),
         metavar="DIR",
-        help="where the four files go; created if needed (default: %(default)s)",
+        help="where the five files go; created if needed (default: %(default)s)",
     )
     parser.add_argument("--market", default="US", help="the store's market (default: %(default)s)")
     parser.add_argument(
@@ -217,8 +219,9 @@ def _summary(records: list[GameRecord], output_dir: Path) -> str:
 
 def _outputs(records: list[GameRecord], args: argparse.Namespace, now: datetime) -> dict[str, str]:
     """The text of each output file, by file name."""
+    json_text = render_json(records)
     return {
-        "wishlist.json": render_json(records),
+        "wishlist.json": json_text,
         "successful.txt": render_lines(records, concrete_only=False),
         "concrete.txt": render_lines(records, concrete_only=True),
         "wishlist.ics": render_ics(
@@ -228,6 +231,9 @@ def _outputs(records: list[GameRecord], args: argparse.Namespace, now: datetime)
             generated_at=now,
             include_addons=args.include_addons,
         ),
+        # Last: write_outputs moves the files in this order, so a reader that sees the new
+        # sidecar finds the four files it describes already in place.
+        "wishlist.meta.json": render_meta(json_text, len(records), now),
     }
 
 

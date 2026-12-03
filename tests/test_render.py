@@ -26,6 +26,7 @@ from xbox_wishlist.render import (
     render_ics,
     render_json,
     render_lines,
+    render_meta,
     write_outputs,
 )
 
@@ -720,3 +721,17 @@ def test_write_outputs_leaves_no_temp_file_when_a_replace_fails(tmp_path):
     with pytest.raises(OSError):
         write_outputs(tmp_path, {"blocked": "x"})
     assert [path.name for path in tmp_path.iterdir()] == ["blocked"]
+
+
+def test_render_meta_is_stable():
+    text = render_meta(
+        '[\n  "caf\u00e9"\n]\n', 3, datetime(2026, 12, 3, 17, 30, 6, 333253, tzinfo=UTC)
+    )
+
+    assert text == (
+        "{\n"
+        '  "generated_at": "2026-12-03T17:30:06Z",\n'
+        '  "count": 3,\n'
+        '  "sha256": "386213c217e7fc7028039d4709e6cdd112358899183def240e939631da92f231"\n'
+        "}\n"
+    )

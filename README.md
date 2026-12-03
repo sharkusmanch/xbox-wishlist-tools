@@ -55,7 +55,7 @@ python xwc.py --output-dir output --timezone America/Los_Angeles
 | Option | Default | Meaning |
 |---|---|---|
 | `--wishlist ID_OR_LINK` | the `XBOX_WISHLIST` environment variable | The wishlist ID or the Share link. One of the two is required. |
-| `--output-dir DIR` | `output` | Where the four files are written; created if it does not exist. |
+| `--output-dir DIR` | `output` | Where the five files are written; created if it does not exist. |
 | `--market MARKET` | `US` | The store's market, for the catalog lookups. |
 | `--locale LOCALE` | `en-US` | The store's language and region, for titles and store links. |
 | `--timezone ZONE` | `UTC` | The time zone of the times written in event descriptions, as an IANA name such as `America/Los_Angeles`. The events themselves are always in UTC. |
@@ -71,7 +71,7 @@ products each) and one Game Pass request per game that is not out yet.
 
 ## Outputs
 
-Each run writes these four files into the output directory:
+Each run writes these five files into the output directory:
 
 | File | Contents |
 |---|---|
@@ -79,6 +79,7 @@ Each run writes these four files into the output directory:
 | `concrete.txt` | `title`, two tabs and the unlock, one line for each product whose unlock is still to come, sorted by title. |
 | `successful.txt` | The same for every product that has a date: concrete, released and estimated. |
 | `wishlist.json` | Every product on the list, with what is known about it (also those with no date, and add-ons). |
+| `wishlist.meta.json` | A sidecar for `wishlist.json`: `generated_at` (the run's time, `YYYY-MM-DDTHH:MM:SSZ` in UTC), `count` (the products in it) and `sha256` (of its bytes). It is moved into place after the other four, so a reader that sees a new one finds the rest already updated. |
 
 In the text lists the unlock is `YYYY-MM-DDTHH:MMZ` (UTC) for a moment, and `YYYY-MM-DD` when the
 store gives only a day:
@@ -140,7 +141,7 @@ A run either succeeds completely or changes nothing. The exit status is:
 
 | Status | Meaning |
 |---|---|
-| `0` | The four files were written. |
+| `0` | The five files were written. |
 | `1` | The wishlist or the store could not be read, or the files could not be written. The files already in the output directory are left exactly as they were, so a calendar app keeps the last good one. |
 | `2` | A usage error: no wishlist given, something that is not a wishlist ID, an unknown time zone. |
 
