@@ -55,7 +55,7 @@ python xwc.py --output-dir output --timezone America/Los_Angeles
 | Option | Default | Meaning |
 |---|---|---|
 | `--wishlist ID_OR_LINK` | the `XBOX_WISHLIST` environment variable | The wishlist ID or the Share link. One of the two is required. |
-| `--output-dir DIR` | `output` | Where the five files are written; created if it does not exist. |
+| `--output-dir DIR` | `output` | Where the five data files, and `status.json`, are written; created if it does not exist. |
 | `--market MARKET` | `US` | The store's market, for the catalog lookups. |
 | `--locale LOCALE` | `en-US` | The store's language and region, for titles and store links. |
 | `--timezone ZONE` | `UTC` | The time zone of the times written in event descriptions, as an IANA name such as `America/Los_Angeles`. The events themselves are always in UTC. |
@@ -142,7 +142,7 @@ A run either succeeds completely or changes nothing. The exit status is:
 
 | Status | Meaning |
 |---|---|
-| `0` | The five files were written. |
+| `0` | The five data files, and `status.json`, were written. |
 | `1` | The wishlist or the store could not be read, or the files could not be written. The five data files already in the output directory are left exactly as they were, so a calendar app keeps the last good one. |
 | `2` | A usage error: no wishlist given, something that is not a wishlist ID, an unknown time zone. |
 

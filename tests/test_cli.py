@@ -183,7 +183,7 @@ def run(client, out, *args, wishlist=TEST_LIST_ID):
 
 
 def seed_outputs(out: Path) -> dict[str, bytes]:
-    """The five files as an earlier run left them, with contents that no run would write."""
+    """The five data files as an earlier run left them, with contents that no run would write."""
     out.mkdir(parents=True, exist_ok=True)
     before = {name: f"left by an earlier run: {name}\r\n".encode() for name in OUTPUT_FILES}
     for name, data in before.items():
@@ -255,7 +255,7 @@ def description_of(event: dict[str, str]) -> list[str]:
 # --- a run that works -------------------------------------------------------------
 
 
-def test_success_writes_five_files(tmp_path, capsys):
+def test_success_writes_five_data_files_and_the_status(tmp_path, capsys):
     out = tmp_path / "out"
 
     status = run(store(), out)
