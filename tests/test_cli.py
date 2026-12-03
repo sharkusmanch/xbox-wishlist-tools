@@ -314,7 +314,10 @@ def test_meta_is_the_last_data_file_moved_into_place(tmp_path, monkeypatch):
 
     assert run(store(), out) == 0
 
-    assert moved[:5][4] == "wishlist.meta.json"  # the status follows it
+    assert len(moved) == 6
+    assert sorted(moved[:4]) == sorted(set(OUTPUT_FILES) - {"wishlist.meta.json"})
+    assert moved[4] == "wishlist.meta.json"
+    assert moved[5] == "status.json"
 
 
 def test_wishlist_json_is_still_a_bare_list(tmp_path):
