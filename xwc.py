@@ -2,10 +2,15 @@
 
     python xwc.py --wishlist <ID or Share link> --output-dir output --timezone America/Los_Angeles
 
-Five files are written to the output directory: ``wishlist.json``, ``successful.txt``,
+Five data files are written to the output directory: ``wishlist.json``, ``successful.txt``,
 ``concrete.txt``, ``wishlist.ics`` and ``wishlist.meta.json`` (when the run was, how many products,
 and the SHA-256 of ``wishlist.json``; it is moved into place last). A run either replaces all five
 or changes none of them.
+
+Every run that got as far as reading its options also writes ``status.json`` (``outcome`` ``ok`` or
+``failed``, ``error`` the class name of the failure or null, ``attempt_at``, and ``generation``: the
+``generated_at`` of the data left in place, null if none), after the data files. A usage error
+writes nothing. It never holds the wishlist ID, a URL or a message.
 
 Exit status: 0 for success; 1 when the wishlist or the store could not be read, or the files could
 not be written (the files already there are left as they were); 2 for a usage error.
@@ -15,6 +20,7 @@ is printed ends up in job logs.
 """
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -70,15 +76,16 @@ def main(
         try:
             records = collect(client, wishlist_id, market=args.market, locale=args.locale, now=now)
         except FetchError as error:
-            return _fail(_describe(error))
+            return _fail(_describe(error), args.output_dir, now, error)
         except (WishlistFormatError, EmptyWishlistError, CrossCheckError) as error:
-            return _fail(str(error))
+            return _fail(str(error), args.output_dir, now, error)
         try:
             # Every file is rendered before the first is written, and write_outputs puts them in
             # place only when all have been written out, so a failure in either leaves the old ones.
             write_outputs(args.output_dir, _outputs(records, args, now))
         except (OSError, UnicodeEncodeError) as error:
-            return _fail(f"could not write the outputs: {error}")
+            return _fail(f"could not write the outputs: {error}", args.output_dir, now, error)
+        _record_status(args.output_dir, now, error=None, generation=_iso(now))
 
     print(_summary(records, args.output_dir))
     return 0
@@ -92,11 +99,11 @@ def _parser() -> argparse.ArgumentParser:
         prog="xwc.py",
         description=(
             "Turn a public Xbox wishlist into a release calendar (wishlist.ics), two text lists "
-            "(successful.txt, concrete.txt), a JSON dump (wishlist.json) and its sidecar (wishlist.meta.json)."
+            "(successful.txt, concrete.txt), a JSON dump (wishlist.json), its sidecar (wishlist.meta.json) and the outcome of the run (status.json)."
         ),
         epilog=(
             "exit status: 0 success; 1 the wishlist or the store could not be read, or the files "
-            "could not be written (the files already there are left as they were); 2 usage error"
+            "could not be written (the data files already there are left as they were; status.json records the failure); 2 usage error"
         ),
     )
     # The default is read when the parser is built, so it follows the environment of each run. Its
@@ -115,7 +122,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("output"),
         metavar="DIR",
-        help="where the five files go; created if needed (default: %(default)s)",
+        help="where the files go; created if needed (default: %(default)s)",
     )
     parser.add_argument("--market", default="US", help="the store's market (default: %(default)s)")
     parser.add_argument(
@@ -180,9 +187,44 @@ def _warnings_on_stderr() -> Iterator[None]:
         library.removeHandler(handler)
 
 
-def _fail(message: str) -> int:
+def _fail(message: str, output_dir: Path, now: datetime, error: Exception) -> int:
+    """Report a failed run: the message on stderr, the run recorded in ``status.json``, exit 1."""
     print(message, file=sys.stderr)
+    _record_status(output_dir, now, error=type(error).__name__, generation=_generation_in(output_dir))
     return 1
+
+
+def _iso(instant: datetime) -> str:
+    return instant.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _generation_in(output_dir: Path) -> str | None:
+    """The ``generated_at`` of the ``wishlist.meta.json`` in place, or None if there is no usable one."""
+    try:
+        meta = json.loads((Path(output_dir) / "wishlist.meta.json").read_text(encoding="utf-8"))
+        generated_at = meta["generated_at"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return generated_at if isinstance(generated_at, str) else None
+
+
+def _record_status(
+    output_dir: Path, now: datetime, *, error: str | None, generation: str | None
+) -> None:
+    """Write ``status.json`` for this run. A failure to write it only adds a line on stderr.
+
+    ``error`` is the class name of what went wrong and nothing else: no message, URL or ID.
+    """
+    status = {
+        "outcome": "ok" if error is None else "failed",
+        "error": error,
+        "attempt_at": _iso(now),
+        "generation": generation,
+    }
+    try:
+        write_outputs(output_dir, {"status.json": json.dumps(status, indent=2) + "\n"})
+    except (OSError, UnicodeEncodeError) as failure:
+        print(f"could not write the status file: {failure}", file=sys.stderr)
 
 
 def _describe(error: FetchError) -> str:

@@ -200,8 +200,8 @@ def run_failing(client, tmp_path, capsys, *args):
     """Run against a directory that already holds outputs and expect a failed run.
 
     A failed run exits 1, prints nothing on stdout, leaves the outputs as they were (byte for byte,
-    and no temporary file beside them) and names neither the wishlist ID nor a URL. Gives back what
-    it printed on stderr.
+    and no temporary file beside them, except that ``status.json`` may appear or change) and names
+    neither the wishlist ID nor a URL. Gives back what it printed on stderr.
     """
     out = tmp_path / "out"
     before = seed_outputs(out)
@@ -211,10 +211,16 @@ def run_failing(client, tmp_path, capsys, *args):
     captured = capsys.readouterr()
     assert status == 1
     assert captured.out == ""
-    assert contents(out) == before
+    after = contents(out)
+    after.pop("status.json", None)
+    assert after == before
     assert TEST_LIST_ID not in captured.err
     assert "://" not in captured.err
     return captured.err
+
+
+def status_of(out: Path) -> dict:
+    return json.loads((out / "status.json").read_text(encoding="utf-8"))
 
 
 def calendar_of(out: Path) -> dict[str, dict[str, str]]:
@@ -256,7 +262,7 @@ def test_success_writes_five_files(tmp_path, capsys):
 
     captured = capsys.readouterr()
     assert status == 0
-    assert sorted(contents(out)) == sorted(OUTPUT_FILES)  # these five, and no temporary beside them
+    assert sorted(contents(out)) == sorted([*OUTPUT_FILES, "status.json"])  # and no temporary
     assert captured.out == f"4 items: 2 concrete, 1 released, 0 estimated, 1 unannounced -> {out}\n"
     assert captured.err == ""  # a clean run is a quiet one
     assert TEST_LIST_ID not in captured.out
@@ -308,8 +314,7 @@ def test_meta_is_the_last_data_file_moved_into_place(tmp_path, monkeypatch):
 
     assert run(store(), out) == 0
 
-    assert len(moved) == 5
-    assert moved[4] == "wishlist.meta.json"
+    assert moved[:5][4] == "wishlist.meta.json"  # the status follows it
 
 
 def test_wishlist_json_is_still_a_bare_list(tmp_path):
@@ -327,7 +332,7 @@ def test_success_replaces_the_previous_outputs(tmp_path):
     assert run(store(), out) == 0
 
     after = contents(out)
-    assert sorted(after) == sorted(OUTPUT_FILES)
+    assert sorted(after) == sorted([*OUTPUT_FILES, "status.json"])
     assert all(after[name] != before[name] for name in OUTPUT_FILES)
 
 
@@ -402,7 +407,7 @@ def test_output_dir_is_created(tmp_path):
 
     assert run(store(), out) == 0
 
-    assert sorted(contents(out)) == sorted(OUTPUT_FILES)
+    assert sorted(contents(out)) == sorted([*OUTPUT_FILES, "status.json"])
 
 
 def test_output_dir_defaults_to_output_in_the_working_directory(tmp_path, monkeypatch):
@@ -410,7 +415,7 @@ def test_output_dir_defaults_to_output_in_the_working_directory(tmp_path, monkey
 
     assert main(["--wishlist", TEST_LIST_ID], client=store(), now=NOW) == 0
 
-    assert sorted(contents(tmp_path / "output")) == sorted(OUTPUT_FILES)
+    assert sorted(contents(tmp_path / "output")) == sorted([*OUTPUT_FILES, "status.json"])
 
 
 def test_the_current_time_is_used_when_none_is_given(tmp_path, capsys):
@@ -603,6 +608,168 @@ def test_unwritable_output_dir_exit1(tmp_path, capsys):
     assert captured.err.startswith("could not write the outputs: ")
     assert TEST_LIST_ID not in captured.err
     assert blocker.read_bytes() == b"a file where the output directory should be"
+
+
+# --- the run status ---------------------------------------------------------------
+
+
+def test_success_writes_an_ok_status_last(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    moved = []
+    real_replace = os.replace
+
+    def recording_replace(source, destination):
+        moved.append(Path(destination).name)
+        real_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", recording_replace)
+
+    assert run(store(), out) == 0
+
+    assert moved[-1] == "status.json"
+    assert status_of(out) == {
+        "outcome": "ok",
+        "error": None,
+        "attempt_at": "2026-10-20T12:00:00Z",
+        "generation": "2026-10-20T12:00:00Z",
+    }
+    meta = json.loads((out / "wishlist.meta.json").read_text(encoding="utf-8"))
+    assert status_of(out)["generation"] == meta["generated_at"]
+    assert sorted(contents(out)) == sorted([*OUTPUT_FILES, "status.json"])
+
+
+def _store_unreadable():
+    return store(cls=CatalogDown)
+
+
+def _wishlist_unreadable():
+    return FakeClient(wishlists={TEST_LIST_ID: {"wishlists": []}})
+
+
+def _cross_check_failure():
+    return make_client(
+        [summary(BROKEN, "Example Unreadable Quest", release_date=PREMIUM_UNLOCKS)],
+        dcat_product(
+            BROKEN,
+            "Example Unreadable Quest",
+            orig=None,
+            skus=[sku("0017", preorder=True, availabilities=[availability(("Details",))])],
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("make", "error"),
+    [
+        (_store_unreadable, "FetchError"),
+        (_wishlist_unreadable, "WishlistFormatError"),
+        (lambda: make_client([]), "EmptyWishlistError"),
+        (_cross_check_failure, "CrossCheckError"),
+    ],
+    ids=["store", "wishlist", "empty", "cross-check"],
+)
+def test_each_failure_writes_a_failed_status_and_keeps_the_feed(make, error, tmp_path, capsys):
+    out = tmp_path / "out"
+    before = seed_outputs(out)
+    (out / "wishlist.meta.json").write_text(
+        '{"generated_at": "2026-10-20T11:45:00Z", "count": 1, "sha256": "x"}\n', encoding="utf-8"
+    )
+    before["wishlist.meta.json"] = (out / "wishlist.meta.json").read_bytes()
+
+    assert run(make(), out) == 1
+
+    capsys.readouterr()
+    after = contents(out)
+    assert after.pop("status.json")
+    assert after == before
+    assert status_of(out) == {
+        "outcome": "failed",
+        "error": error,
+        "attempt_at": "2026-10-20T12:00:00Z",
+        "generation": "2026-10-20T11:45:00Z",
+    }
+
+
+@pytest.mark.parametrize("meta", [None, b"not json", b"[1]", b'{"count": 1}'], ids=["absent", "bad", "list", "no-key"])
+def test_failure_with_no_usable_previous_feed_has_a_null_generation(meta, tmp_path, capsys):
+    out = tmp_path / "out"
+    out.mkdir()
+    if meta is not None:
+        (out / "wishlist.meta.json").write_bytes(meta)
+
+    assert run(FakeClient(), out) == 1
+
+    assert "Public" in capsys.readouterr().err  # the message is the usual one
+    assert status_of(out)["generation"] is None
+    assert status_of(out)["outcome"] == "failed"
+
+
+def test_a_failure_to_write_the_data_is_a_failed_run(tmp_path, capsys):
+    title = "Example \ud800 Quest"
+    client = make_client(
+        [summary(RACER, title)], dcat_product(RACER, title),
+        emerald_products={RACER: emerald_product(RACER, {})},
+    )
+    out = tmp_path / "out"
+
+    assert run(client, out) == 1
+
+    assert capsys.readouterr().err.startswith("could not write the outputs: ")
+    assert status_of(out)["error"] == "UnicodeEncodeError"
+    assert sorted(contents(out)) == ["status.json"]
+
+
+def test_status_never_names_the_wishlist_or_a_url(tmp_path, capsys):
+    out = tmp_path / "out"
+    failure = FetchError("HTTP 401 from emerald.xboxservices.com", status=401, url=WISHLIST_URL)
+
+    assert run(FakeClient(wishlists={TEST_LIST_ID: failure}), out) == 1
+
+    text = (out / "status.json").read_text(encoding="utf-8")
+    assert TEST_LIST_ID not in text
+    assert "http" not in text.lower()
+    assert "xboxservices" not in text
+
+
+def test_a_status_that_cannot_be_written_changes_nothing_else(tmp_path, capsys, monkeypatch):
+    import xwc
+
+    real = xwc.write_outputs
+
+    def refusing(directory, files):
+        if "status.json" in files:
+            raise OSError("disk full")
+        real(directory, files)
+
+    monkeypatch.setattr(xwc, "write_outputs", refusing)
+    out = tmp_path / "out"
+
+    assert run(store(), out) == 0
+    ok = capsys.readouterr()
+    assert ok.out.startswith("4 items")
+    assert ok.err.splitlines() == ["could not write the status file: disk full"]
+
+    assert run(FakeClient(), out) == 1
+    failed = capsys.readouterr()
+    assert failed.err.splitlines()[0].startswith("could not read the wishlist")
+    assert len(failed.err.splitlines()) == 2
+    assert failed.err.splitlines()[1] == "could not write the status file: disk full"
+
+
+def test_usage_errors_write_nothing(tmp_path):
+    out = tmp_path / "out"
+    before = seed_outputs(out)
+
+    for args, wishlist in [(("--timezone", "Mars/Olympus"), TEST_LIST_ID), ((), "not an id")]:
+        with pytest.raises(SystemExit) as stopped:
+            run(store(), out, *args, wishlist=wishlist)
+        assert stopped.value.code == 2
+
+    assert contents(out) == before
+    missing = tmp_path / "never"
+    with pytest.raises(SystemExit):
+        main(["--output-dir", str(missing), "--bogus"], client=store(), now=NOW)
+    assert not missing.exists()
 
 
 # --- warnings ---------------------------------------------------------------------

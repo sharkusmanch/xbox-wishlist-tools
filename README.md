@@ -71,7 +71,7 @@ products each) and one Game Pass request per game that is not out yet.
 
 ## Outputs
 
-Each run writes these five files into the output directory:
+Each run writes these five data files, and `status.json`, into the output directory:
 
 | File | Contents |
 |---|---|
@@ -79,6 +79,7 @@ Each run writes these five files into the output directory:
 | `concrete.txt` | `title`, two tabs and the unlock, one line for each product whose unlock is still to come, sorted by title. |
 | `successful.txt` | The same for every product that has a date: concrete, released and estimated. |
 | `wishlist.json` | Every product on the list, with what is known about it (also those with no date, and add-ons). |
+| `status.json` | The outcome of the latest run, written after the data files: `outcome` (`ok` or `failed`), `error` (the failure's class name, such as `FetchError`, else `null`), `attempt_at` and `generation` (the `generated_at` of the data now in place, `null` if there is none), the times as `YYYY-MM-DDTHH:MM:SSZ`. A failed run changes only this file. It never holds the wishlist ID, a URL or a message. A usage error (status 2) writes nothing. |
 | `wishlist.meta.json` | A sidecar for `wishlist.json`: `generated_at` (the run's time, `YYYY-MM-DDTHH:MM:SSZ` in UTC), `count` (the products in it) and `sha256` (of its bytes). It is moved into place after the other four, so a reader that sees a new one finds the rest already updated. |
 
 In the text lists the unlock is `YYYY-MM-DDTHH:MMZ` (UTC) for a moment, and `YYYY-MM-DD` when the
@@ -142,7 +143,7 @@ A run either succeeds completely or changes nothing. The exit status is:
 | Status | Meaning |
 |---|---|
 | `0` | The five files were written. |
-| `1` | The wishlist or the store could not be read, or the files could not be written. The files already in the output directory are left exactly as they were, so a calendar app keeps the last good one. |
+| `1` | The wishlist or the store could not be read, or the files could not be written. The five data files already in the output directory are left exactly as they were, so a calendar app keeps the last good one. |
 | `2` | A usage error: no wishlist given, something that is not a wishlist ID, an unknown time zone. |
 
 Status 1 comes with a message on stderr. It covers a request that still fails after three attempts
