@@ -735,3 +735,11 @@ def test_render_meta_is_stable():
         '  "sha256": "386213c217e7fc7028039d4709e6cdd112358899183def240e939631da92f231"\n'
         "}\n"
     )
+
+
+def test_render_meta_converts_an_aware_datetime_of_another_zone_to_utc():
+    # 2026-10-20 05:00 in Los Angeles (PDT, UTC-7) is 12:00 UTC. main always passes an aware time;
+    # a naive one is read as the machine's local time, so its result would depend on the machine.
+    text = render_meta("[]\n", 0, datetime(2026, 10, 20, 5, 0, tzinfo=ZoneInfo("America/Los_Angeles")))
+
+    assert json.loads(text)["generated_at"] == "2026-10-20T12:00:00Z"

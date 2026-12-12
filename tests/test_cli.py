@@ -938,3 +938,176 @@ def test_script_exits_with_the_status_main_gives(tmp_path):
     assert done.stdout == ""
     assert "no wishlist ID given" in done.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+# --- pinned bytes, and the gaps between the writes ----------------------------------
+
+PINNED_SUCCESSFUL = (
+    "Example Quest Premium Edition\t\t2027-02-18T16:00Z\n"
+    "Example Quest Season Pass\t\t2027-03-01T08:00Z\n"
+    "Example Racer\t\t2025-05-01T04:00Z\n"
+)
+PINNED_CONCRETE = (
+    "Example Quest Premium Edition\t\t2027-02-18T16:00Z\n"
+    "Example Quest Season Pass\t\t2027-03-01T08:00Z\n"
+)
+# 2025-05-01 04:00Z is 9:00 PM on 30 April in Los Angeles (PDT); 2027-02-18 16:00Z is 8:00 AM PST.
+# Lines are folded at 75 octets, a fold being CRLF and a space.
+PINNED_ICS = (
+    "BEGIN:VCALENDAR\r\n"
+    "VERSION:2.0\r\n"
+    "PRODID:-//xbox-wishlist-tools//EN\r\n"
+    "CALSCALE:GREGORIAN\r\n"
+    "X-WR-CALNAME:Xbox Wishlist\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:9TESTLIVE001@xbox-wishlist-tools\r\n"
+    "DTSTAMP:20261020T120000Z\r\n"
+    "DTSTART:20250501T040000Z\r\n"
+    "DTEND:20250501T050000Z\r\n"
+    "SUMMARY:Example Racer\r\n"
+    "DESCRIPTION:https://www.xbox.com/en-US/games/store/x/9TESTLIVE001\\nUnlocks:\r\n"
+    "  Wed 30 Apr 2025\\, 9:00 PM PDT\\nPlatforms: Xbox Series X|S\\, PC\r\n"
+    "URL:https://www.xbox.com/en-US/games/store/x/9TESTLIVE001\r\n"
+    "CATEGORIES:game_release\r\n"
+    "END:VEVENT\r\n"
+    "BEGIN:VEVENT\r\n"
+    "UID:9TESTPREM001@xbox-wishlist-tools\r\n"
+    "DTSTAMP:20261020T120000Z\r\n"
+    "DTSTART:20270218T160000Z\r\n"
+    "DTEND:20270218T170000Z\r\n"
+    "SUMMARY:Example Quest Premium Edition (Game Pass)\r\n"
+    "DESCRIPTION:https://www.xbox.com/en-US/games/store/x/9TESTPREM001\\nUnlocks:\r\n"
+    "  Thu 18 Feb 2027\\, 8:00 AM PST\\nStandard launch: Tue 23 Feb 2027\\, 8:00 AM\r\n"
+    "  PST\\nGame Pass — Example Pass Ultimate: Tue 23 Feb 2027\\, 8:00 AM PST\\n\r\n"
+    " Platforms: Xbox Series X|S\\, PC\\nPre-order\r\n"
+    "URL:https://www.xbox.com/en-US/games/store/x/9TESTPREM001\r\n"
+    "CATEGORIES:game_release\r\n"
+    "END:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+RECORD_KEYS = [
+    "productId",
+    "title",
+    "productKind",
+    "kind",
+    "unlock",
+    "dateOnly",
+    "standard",
+    "earlyAccess",
+    "editions",
+    "gamePass",
+    "gamePassAtLaunch",
+    "platforms",
+    "preorder",
+    "catalogMissing",
+    "added",
+]
+
+
+def test_the_bytes_of_the_text_and_calendar_outputs_and_the_key_order_of_the_json_are_pinned(
+    tmp_path,
+):
+    out = tmp_path / "out"
+
+    assert run(store(), out, "--timezone", "America/Los_Angeles") == 0
+
+    assert (out / "successful.txt").read_bytes() == PINNED_SUCCESSFUL.encode("utf-8")
+    assert (out / "concrete.txt").read_bytes() == PINNED_CONCRETE.encode("utf-8")
+    assert (out / "wishlist.ics").read_bytes() == PINNED_ICS.encode("utf-8")
+    records = json.loads((out / "wishlist.json").read_text(encoding="utf-8"))
+    assert all(list(record) == RECORD_KEYS for record in records)
+    assert list(records[2]["editions"][0]) == ["productId", "title", "unlock"]
+    assert list(records[2]["gamePass"][0]) == ["name", "entry", "exit"]
+    assert list(json.loads((out / "wishlist.meta.json").read_text(encoding="utf-8"))) == [
+        "generated_at",
+        "count",
+        "sha256",
+    ]
+    assert list(status_of(out)) == ["outcome", "error", "attempt_at", "generation"]
+
+
+def _break_the_status_write(monkeypatch, failure):
+    """Make ``write_outputs`` raise ``failure`` for ``status.json`` only; it does the rest."""
+    import xwc
+
+    real = xwc.write_outputs
+
+    def refusing(directory, files):
+        if "status.json" in files:
+            raise failure
+        real(directory, files)
+
+    monkeypatch.setattr(xwc, "write_outputs", refusing)
+
+
+def _an_earlier_ok_run(out):
+    """A run an hour before ``NOW``, whose data and ``ok`` status the tests then look at."""
+    earlier = NOW - timedelta(hours=1)
+    assert main(["--wishlist", TEST_LIST_ID, "--output-dir", str(out)], client=store(), now=earlier) == 0
+    return contents(out)
+
+
+def test_an_unexpected_error_after_the_data_is_written_leaves_the_new_feed_beside_the_old_status(
+    tmp_path, monkeypatch
+):
+    out = tmp_path / "out"
+    before = _an_earlier_ok_run(out)
+    _break_the_status_write(monkeypatch, RuntimeError("not an OSError"))
+
+    with pytest.raises(RuntimeError):  # uncaught: the process would exit non-zero with a traceback
+        run(store(), out)
+
+    after = contents(out)
+    assert after["status.json"] == before["status.json"]  # the old status, still "ok" for the old run
+    assert status_of(out)["generation"] == "2026-10-20T11:00:00Z"
+    assert after["wishlist.meta.json"] != before["wishlist.meta.json"]  # but the data is the new run's
+    assert json.loads(after["wishlist.meta.json"])["generated_at"] == "2026-10-20T12:00:00Z"
+    assert sorted(after) == sorted([*OUTPUT_FILES, "status.json"])  # and no temporary is left
+
+
+def test_a_status_that_cannot_be_written_after_the_data_leaves_the_old_status_beside_the_new_data(
+    tmp_path, capsys, monkeypatch
+):
+    out = tmp_path / "out"
+    before = _an_earlier_ok_run(out)
+    capsys.readouterr()
+    _break_the_status_write(monkeypatch, OSError("disk full"))
+
+    assert run(store(), out) == 0  # the run itself succeeded
+
+    after = contents(out)
+    assert after["status.json"] == before["status.json"]
+    assert json.loads(after["wishlist.meta.json"])["generated_at"] == "2026-10-20T12:00:00Z"
+    assert "could not write the status file: disk full" in capsys.readouterr().err
+
+
+def test_an_unhandled_error_before_the_data_is_written_leaves_the_previous_ok_status(tmp_path):
+    class Exploding(FakeClient):
+        def get_json(self, url, *, emerald=False):
+            raise RuntimeError("not a FetchError")
+
+    out = tmp_path / "out"
+    before = _an_earlier_ok_run(out)
+
+    with pytest.raises(RuntimeError):
+        run(Exploding(), out)
+
+    assert contents(out) == before  # no failed status was written: the old "ok" still stands
+    assert status_of(out)["outcome"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "generated_at", [None, 5, ["2026-10-20T11:45:00Z"], {"at": "x"}, True], ids=["null", "int", "list", "dict", "bool"]
+)
+def test_a_previous_meta_without_a_string_generated_at_gives_a_null_generation(
+    generated_at, tmp_path, capsys
+):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "wishlist.meta.json").write_text(json.dumps({"generated_at": generated_at}), encoding="utf-8")
+
+    assert run(FakeClient(), out) == 1
+
+    capsys.readouterr()
+    assert status_of(out)["generation"] is None
+    assert status_of(out)["outcome"] == "failed"
